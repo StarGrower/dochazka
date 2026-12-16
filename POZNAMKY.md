@@ -1643,3 +1643,19 @@ pak navážu etapou 2 (uložená místa).
   a tankování jsou jen v telefonu (`lib/machines.ts`).
 - `desktop/` má vlastní balíčky, je vyřazený z Metra, typechecku i lintu mobilu
   a jeho změny nespouštějí iOS build.
+
+## Záznam změn (migrace v14) a úpravy dne na počítači
+
+- `change_log`: kdo (telefon / počítač), kdy, co a předchozí hodnota. Plní ho
+  triggery z `packages/core/changeLogSchema.ts`, takže se nezapomene na žádnou
+  úpravu. Odkazy se ukládají rovnou jako názvy. Čte `changeLog.ts`.
+- Jen úpravy člověka: přepočty pobytů a přejezdů a samotný import se
+  nezapisují, souřadnice nikdy. Místa zakázky (`order_places`) v záznamu nejsou.
+- Přenáší se v balíčku (`data/_zmeny.json`) a jen se doplňuje podle uuid.
+- Balíček z databáze v14 neotevře starší appka. Před posláním z počítače do
+  telefonu musí mít telefon aktuální verzi; opačně to nevadí.
+- `packages/core/dayEdit.ts`: rozdělaný den se zkontroluje celý a zapíše v
+  jedné transakci. Sazba se mění jen se změnou práce, jednotky nebo pracovníka.
+  Vyfakturovaný zápis jde upravit jen v časech a poznámce.
+- Změna času pobytu dopočítá hodiny jen u jediného zápisu, který délce pobytu
+  odpovídal. Ručně zadané hodiny zůstanou.

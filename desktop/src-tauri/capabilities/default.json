@@ -2,5 +2,5 @@
   "identifier": "default",
   "description": "Okno smí jen základ a vlastní příkazy z lib.rs.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-destroy"]
 }

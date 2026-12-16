@@ -21,6 +21,7 @@ import {
   contentHash,
   TRANSFER_FORMAT,
   type TransferAck,
+  type TransferChange,
   type TransferManifest,
   type TransferPackage,
   type TransferRecord,
@@ -342,6 +343,13 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
     'SELECT device_id as deviceId, branch_id as branchId, table_name as "table", uuid, hash, geo_hash as geoHash FROM sync_base'
   );
 
+  // Záznam změn: u částečného exportu jen k přenášeným záznamům.
+  const log = await db.getAllAsync<TransferChange>(
+    'SELECT uuid, at, device, table_name as "table", record_uuid as record, day, title, action, changes_json as changes FROM change_log ORDER BY id'
+  );
+  const sent = new Set(Object.entries(records).flatMap(([table, rows]) => rows.map((r) => `${table}/${r.uuid}`)));
+  const changes = options.scope.kind === 'all' ? log : log.filter((c) => sent.has(`${c.table}/${c.record}`));
+
   const alive = (table: string) => [...chosen.get(table)!].filter((r) => r.is_deleted !== 1).length;
   const me = [...chosen.get('people')!].find((r) => r.id === ME_ID);
   const { profileName } = await getSettings();
@@ -370,7 +378,7 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
       clients: alive('clients'),
     },
   };
-  return { manifest, records, deleted, acks, routes, files };
+  return { manifest, records, deleted, acks, routes, changes, files };
 }
 
 function scopeForManifest(scope: ExportScope, chosen: Map<string, Set<Row>>): TransferScope {

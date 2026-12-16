@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 
 import { setDatabaseDriver, type Database } from '../packages/core/database';
+import { listChanges, setDeviceKind } from '../packages/core/changeLog';
+import { dayDraft, hoursBetween, isDayChanged, saveDay } from '../packages/core/dayEdit';
 import * as db from '../packages/core/db';
 import * as invoices from '../packages/core/invoices';
 import * as orders from '../packages/core/orders';
@@ -308,7 +310,77 @@ async function main() {
         assert.deepEqual(await state(), phone, `kolo ${round}`);
       }
     }],
-  ];
+    ['záznam změn: kdo, co a předchozí hodnota; v přenosu se jen doplňuje', async () => {
+      const text = (e: Awaited<ReturnType<typeof listChanges>>[number]) => `${e.who} ${e.action} ${e.kind} ${e.title}: ${e.lines.map((l) => `${l.label} ${l.before ?? '–'}>${l.after ?? '–'}`).join(', ')}`;
+      const day = '2026-09-07';
+      const dayLog = async () => (await listChanges({ day, limit: 50 })).map(text);
+      await on('telefon');
+      const id = await work(day, 8);
+      await db.updateDayRecord(id, { categoryId: tatra.id, quantity: 7.5, unit: 'hour', rateKc: 400 });
+      await orders.setRecordOrder(id, -1);
+      await db.setDayNote(day, 'Pršelo');
+      await db.setDayNote(day, 'Pršelo'); // beze změny = nic
+      const raw2 = await sql();
+      const visit = (await raw2.runAsync("INSERT INTO visits (place_id, start_at, end_at, source) VALUES (?, ?, ?, 'clvisit')", [site, '2026-09-07T05:00:00.000Z', '2026-09-07T13:00:00.000Z'])).lastInsertRowId;
+      await raw2.runAsync('UPDATE visits SET end_at = ? WHERE id = ?', ['2026-09-07T13:05:00.000Z', visit]); // přepočet = nic
+      await db.updateVisitTimes(visit, '2026-09-07T05:30:00.000Z', '2026-09-07T13:05:00.000Z');
+      const log = await dayLog();
+      assert.equal(log.length, 5);
+      assert.match(log[4], /^telefon insert Zápis práce Bagr: .*Množství –>8, .*Místo –>Stavba A/);
+      assert.equal(log[3], 'telefon update Zápis práce Tatra: Práce Bagr>Tatra, Množství 8>7,5');
+      assert.equal(log[2], 'telefon update Zápis práce Tatra: Zakázka –>bez zakázky');
+      assert.equal(log[1], 'telefon insert Poznámka ke dni : Poznámka –>Pršelo');
+      assert.match(log[0], /^telefon update Pobyt Stavba A: Začátek .*>.*$/);
+
+      const p = await fromPhone();
+      await load(p);
+      assert.deepEqual(await dayLog(), log); // přesně to, co v telefonu, import se sám nezapisuje
+      const total = await count('change_log');
+      await load(p);
+      assert.equal(await count('change_log'), total);
+      await setDeviceKind('pocitac');
+      await db.deleteDayRecord((await db.getDayRecords(day))[0].id);
+      const last = (await dayLog())[0];
+      assert.match(last, /^počítač delete Zápis práce Tatra: .*Množství 7,5>–/);
+      const uuids = await all<{ uuid: string }>('SELECT uuid FROM change_log');
+      assert.equal(new Set(uuids.map((x) => x.uuid)).size, uuids.length);
+      assert.ok(!JSON.stringify(p.changes).includes('31.4')); // žádné souřadnice
+    }],
+    ['úprava dne na počítači: všechno najednou, chyba nezapíše nic, vyfakturované nejde změnit', async () => {
+      const day = '2026-09-08';
+      await on('telefon');
+      const id = await work(day, 8);
+      const gone = await work(day, 2);
+      const visit = (await (await sql()).runAsync("INSERT INTO visits (place_id, start_at, end_at, source) VALUES (?, ?, ?, 'clvisit')", [site, new Date(2026, 8, 8, 7).toISOString(), new Date(2026, 8, 8, 15).toISOString()])).lastInsertRowId;
+      const context = { settings: await db.getSettings(), categories: await db.listCategories(true), people: await orders.listPeople(true) };
+      const open = async (d = day) => dayDraft(await db.getDayRecords(d), await db.getVisitsForDay(d), await db.getTripsForDay(d), await db.getDayNote(d));
+      const before = await state();
+      const d = await open();
+      assert.equal(isDayChanged(d, ''), false);
+      await saveDay(day, d, '', context);
+      assert.deepEqual(await state(), before); // beze změn se nezapisuje nic
+
+      const [a, b] = d.records;
+      assert.deepEqual([a.original!.id, d.visits[0].from, d.visits[0].to], [id, '07:00', '15:00']);
+      const bad = { ...d, records: [{ ...a, quantity: 5 }, b], visits: [{ ...d.visits[0], to: '06:00' }] };
+      await assert.rejects(saveDay(day, bad, '', context), /po čase od/);
+      await assert.rejects(saveDay(day, { ...d, records: [{ ...a, quantity: null }] }, '', context), /doplň množství/);
+      assert.deepEqual(await state(), before);
+
+      const added = { ...a, key: 'n1', original: null, categoryId: tatra.id, quantity: 1.5, order: -1, timeFrom: '18:00', timeTo: '19:30', note: ' Úklid ' };
+      await saveDay(day, { records: [{ ...a, quantity: 7, order }, { ...b, deleted: true }, added], visits: [{ ...d.visits[0], to: '14:30' }], trips: [], note: 'Mlha' }, '', context);
+      const recs = await db.getDayRecords(day);
+      assert.deepEqual(recs.map((r) => [r.categoryName, r.quantity, r.rateKc, r.orderId, r.note]), [['Bagr', 7, 400, order, ''], ['Tatra', 1.5, 0, -1, 'Úklid']]);
+      assert.ok(!recs.some((r) => r.id === gone));
+      const [v] = await db.getVisitsForDay(day);
+      assert.deepEqual([v.id, new Date(v.endAt!).getHours(), v.source], [visit, 14, 'manual']);
+      assert.equal(await db.getDayNote(day), 'Mlha');
+      assert.equal(hoursBetween('22:00', '02:30', context.settings), 4.5);
+
+      const billed = await open('2026-11-02');
+      assert.ok(billed.records[0].original!.invoiceBatchId);
+      await assert.rejects(saveDay('2026-11-02', { ...billed, records: [{ ...billed.records[0], quantity: 1 }] }, billed.note, context), /Vyfakturovaný/);
+    }],  ];
 
   let failed = 0;
   for (const [name, fn] of tests) {

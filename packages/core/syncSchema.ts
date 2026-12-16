@@ -96,10 +96,10 @@ export const SHARED_SETTINGS = [
 ];
 
 export const UUID_SQL = 'lower(hex(randomblob(16)))';
-const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+export const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 // Import z počítače triggery vypne (jinak by vlastní zápis vypadal jako
 // ruční změna a mazání podle balíčku by znovu vytvořilo tombstony).
-const ENABLED = "NOT EXISTS (SELECT 1 FROM sync_state WHERE key = 'triggers_off')";
+export const ENABLED = "NOT EXISTS (SELECT 1 FROM sync_state WHERE key = 'triggers_off')";
 
 export const SYNC_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS sync_state (
@@ -158,7 +158,7 @@ export const NEW_SYNC_BRANCH_SQL = `
 
 // Klíč záznamu bez uuid jako SQL výraz nad OLD / NEW (stejný tvar skládá
 // naturalKeyOf v lib/transferData.ts).
-function naturalKeySql(e: SyncEntity, row: 'OLD' | 'NEW'): string {
+export function naturalKeySql(e: SyncEntity, row: 'OLD' | 'NEW'): string {
   return (e.naturalKey as string[])
     .map((col) => {
       const ref = e.refs?.[col];

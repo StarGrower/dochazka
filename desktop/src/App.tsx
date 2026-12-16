@@ -6,14 +6,15 @@ import '../../packages/core/machines'; // napojí náklady na naftu do zakázek
 import { monthLabel, todayIso } from '../../packages/core/format';
 import { lastImport, type ImportLog } from '../../packages/core/transferImport';
 import { undoLastImport } from './importFlow';
-import { onFilesDragged, onFilesOpened, openedFiles } from './platform';
+import { closeWindow, onCloseRequested, onFilesDragged, onFilesOpened, openedFiles } from './platform';
 import { activate, activeProfile, getPreference, listProfiles, openShared, setPreference, type Profile } from './profiles';
-import Day from './screens/Day';
+import Changes from './screens/Changes';
+import Day, { type Unsaved } from './screens/Day';
 import Import from './screens/Import';
 import Overview from './screens/Overview';
 import { Icon, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'import';
+type Screen = 'overview' | 'day' | 'changes' | 'import';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -41,6 +42,8 @@ export default function App() {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // po načtení / vrácení překreslit
+  const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne
+  const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
 
   const onError = useCallback((e: unknown) => setError(message(e)), []);
 
@@ -51,6 +54,13 @@ export default function App() {
     setLast(id ? await lastImport() : null);
     setVersion((v) => v + 1);
   }, []);
+
+  // Odchod z rozdělaného dne se nejdřív zeptá.
+  const onUnsaved = useCallback((u: Unsaved | null) => {
+    unsaved.current = u;
+  }, []);
+  const leave = useCallback((go: () => void) => (unsaved.current ? setLeaving({ go }) : go()), []);
+  useEffect(() => onCloseRequested(() => (unsaved.current ? (setLeaving({ go: closeWindow }), false) : true)), []);
 
   // Přetažení, dvojklik i tlačítko končí tady. Soubory jdou jeden po druhém.
   const addFiles = useCallback((paths: string[]) => {
@@ -70,8 +80,8 @@ export default function App() {
 
   // Až když je appka připravená a nic se zrovna nevrací ze zálohy.
   useEffect(() => {
-    if (files.length > 0 && ready && !busy) setScreen('import');
-  }, [files, ready, busy]);
+    if (files.length > 0 && ready && !busy) leave(() => setScreen('import'));
+  }, [files, ready, busy, leave]);
 
   useEffect(() => {
     (async () => {
@@ -118,10 +128,10 @@ export default function App() {
   };
 
   const profile = profiles.find((p) => p.id === current) ?? null;
-  const go = (s: Screen) => {
+  const go = (s: Screen) => leave(() => {
     setNotice(null);
     setScreen(s);
-  };
+  });
   // Během načítání se nejde proklikat jinam, náhled má otevřenou databázi osoby z balíčku.
   const locked = screen === 'import';
 
@@ -133,12 +143,13 @@ export default function App() {
           <button className={screen === 'overview' ? 'on' : ''} disabled={locked} onClick={() => go('overview')}><Icon name="prehled" />Přehled</button>
           <button className={screen === 'day' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('day')}><Icon name="dny" />Dny a docházka</button>
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
+          <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
         </nav>
         <div className="bottom">
           <button className="btn p" disabled={locked || !ready} onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           <button className="btn" disabled title="Přibude v další etapě"><Icon name="poslat" size={18} />Poslat do telefonu</button>
           <div className="muted small" style={{ padding: '4px 6px' }}>{last ? `Poslední přenos: ${whenText(last.importedAt)}` : 'Zatím bez přenosu'}</div>
-          {last?.backupPath && <button className="btn" disabled={locked} onClick={() => setAsking(true)}>Vrátit poslední načtení</button>}
+          {last?.backupPath && <button className="btn" disabled={locked} onClick={() => leave(() => setAsking(true))}>Vrátit poslední načtení</button>}
         </div>
       </aside>
 
@@ -171,7 +182,9 @@ export default function App() {
             <button className="btn p" onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           </div>
         ) : screen === 'day' ? (
-          <Day date={date} profile={profile} onDate={setDate} onBack={() => go('overview')} onError={onError} />
+          <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
+        ) : screen === 'changes' ? (
+          <Changes onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
         ) : (
           <Overview date={date} profile={profile} profiles={profiles} onDate={setDate} onOpenDay={() => go('day')} onProfile={(id) => switchProfile(id).catch(onError)} onError={onError} />
         )}
@@ -179,6 +192,24 @@ export default function App() {
 
       {dragging && (
         <div className="drop"><div className="cd"><Icon name="nacist" size={56} />Pusť soubor pro načtení z telefonu</div></div>
+      )}
+
+      {leaving && (
+        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="rozdelane">
+          <div>
+            <h2 className="cd" id="rozdelane">Máš neuložené úpravy dne</h2>
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <button className="btn" autoFocus onClick={() => { setLeaving(null); setFiles([]); setBatch(0); }}>Zpět k úpravám</button>
+              <button className="btn" onClick={() => { unsaved.current = null; setLeaving(null); leaving.go(); }}>Zahodit</button>
+              <button className="btn p" onClick={async () => {
+                const ok = await unsaved.current?.save() ?? true;
+                setLeaving(null);
+                if (ok) { unsaved.current = null; leaving.go(); }
+                else { setFiles([]); setBatch(0); }
+              }}>Uložit</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {asking && last && (

@@ -2,10 +2,12 @@
 // vyjít stejně jako v telefonu (app/day/[date].tsx).
 
 import { buildDayTimeline, localDayBounds, type TimelineItem } from '../../packages/core/dayTimeline';
-import { getDayNote, getDayRecords, getTripsForDay, getVisitsForDay, listPlaces, listRoutePointsForTrips, type TripWithState } from '../../packages/core/db';
+import { getDayNote, getDayRecords, getSettings, getTripsForDay, getVisitsForDay, listCategories, listPlaces, listRoutePointsForTrips, type TripWithState } from '../../packages/core/db';
 import { effectiveOrders, listOrders, listPeople } from '../../packages/core/orders';
+import { listChanges, type ChangeEntry } from '../../packages/core/changeLog';
+import type { DayContext } from '../../packages/core/dayEdit';
 import { tripKm } from '../../packages/core/tripPlan';
-import { ME_ID, type DayWorkRecordWithCategory, type RoutePoint, type VisitWithPlace } from '../../packages/core/types';
+import { ME_ID, type DayWorkRecordWithCategory, type Order, type Person, type Place, type RoutePoint, type VisitWithPlace } from '../../packages/core/types';
 
 export interface DayRecord extends DayWorkRecordWithCategory {
   placeName: string | null;
@@ -23,6 +25,12 @@ export interface DayData {
   points: Map<number, RoutePoint[]>;
   placeNames: Map<number, string>;
   note: string;
+  visits: VisitWithPlace[];
+  places: Place[];
+  orders: Order[];
+  workers: Person[]; // nabídka, bez smazaných
+  context: DayContext;
+  changes: ChangeEntry[];
   hours: number; // moje
   km: number; // pracovní
 }
@@ -30,8 +38,9 @@ export interface DayData {
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('cs-CZ', { hour: 'numeric', minute: '2-digit' });
 
 export async function loadDay(date: string): Promise<DayData> {
-  const [records, visits, trips, note, places, orders, eff, people] = await Promise.all([
+  const [records, visits, trips, note, places, orders, eff, people, settings, categories, changes, active] = await Promise.all([
     getDayRecords(date), getVisitsForDay(date), getTripsForDay(date), getDayNote(date), listPlaces(true), listOrders(), effectiveOrders(), listPeople(true),
+    getSettings(), listCategories(true), listChanges({ day: date, limit: 200 }), listPeople(),
   ]);
   const placeNames = new Map(places.map((p) => [p.id, p.name]));
   const orderNames = new Map(orders.map((o) => [o.id, o.name]));
@@ -41,7 +50,9 @@ export async function loadDay(date: string): Promise<DayData> {
   // Přejezd patří ke dni, kdy začal (stejně jako v kalendáři).
   const own = trips.filter((t) => Date.parse(t.startAt) >= startMs && Date.parse(t.startAt) < endMs);
   return {
-    date, note, timeline, trips, placeNames,
+    date, note, timeline, trips, placeNames, visits, orders, changes, workers: active,
+    places: places.filter((p) => !p.isDeleted),
+    context: { settings, categories, people },
     points: await listRoutePointsForTrips(trips.map((t) => t.id)),
     records: records.map((r) => {
       const stays = timeline.filter((i) => i.kind === 'stay' && r.placeId !== null && i.visit.placeId === r.placeId);

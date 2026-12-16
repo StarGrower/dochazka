@@ -2,6 +2,7 @@
 // a nastavení počítače jsou ve spolecne.db.
 
 import type { Database } from '../../packages/core/database';
+import { setDeviceKind } from '../../packages/core/changeLog';
 import { closeDatabaseForRestore, initDb } from '../../packages/core/db';
 import { openDatabase, removeProfile, selectDatabase } from './platform';
 
@@ -33,6 +34,7 @@ export async function activate(id: string): Promise<void> {
   selectDatabase(id);
   active = id;
   await initDb();
+  await setDeviceKind('pocitac');
 }
 
 export async function closeActive(): Promise<void> {

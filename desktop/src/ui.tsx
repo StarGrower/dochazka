@@ -10,6 +10,7 @@ const PATHS: Record<string, ReactNode> = {
   vykazy: <path d="M4 20V10M10 20V4M16 20v-8M22 20H2" />,
   stroje: <><circle cx="7" cy="17" r="3" /><circle cx="17" cy="17" r="3" /><path d="M10 17h4M4 14V7h9l3 5h4v5" /></>,
   lide: <><circle cx="9" cy="8" r="4" /><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a6 6 0 0 0-4-5.6" /></>,
+  zmeny: <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />,
   nacist: <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />,
   poslat: <path d="M12 15V3M7 8l5-5 5 5M5 21h14" />,
   vlevo: <path d="M15 18l-6-6 6-6" />,

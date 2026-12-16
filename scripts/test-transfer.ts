@@ -341,14 +341,14 @@ async function main() {
       fs.writeFileSync(`${dir}/zaloha.dochazka`, `${BACKUP_MAGIC}${'x'.repeat(99)}`);
       assert.match(run(`${dir}/zaloha.dochazka`, PASSWORD).stderr, /Tohle je záloha, ne přenos/);
     }],
-    ['migrace v12 -> v13: záloha předem, data beze změny, stávající pobyty si nechají UUID', async () => {
+    ['migrace v12 -> nejnovější: záloha předem, data beze změny, stávající pobyty si nechají UUID', async () => {
       const path = await db.getDatabasePath();
       const before = await all();
       await db.closeDatabaseForRestore();
       const old = new DatabaseSync(path);
       // stav před v13: bez triggerů, sync tabulek a nových sloupců
-      for (const e of SYNC_ENTITIES) for (const k of ['ins', 'upd', 'del']) old.exec(`DROP TRIGGER IF EXISTS sync_${k}_${e.table}`);
-      for (const t of ['sync_state', 'sync_deleted', 'sync_base', 'sync_peers', 'sync_imports']) old.exec(`DROP TABLE ${t}`);
+      for (const e of SYNC_ENTITIES) for (const k of ['ins', 'upd', 'del', 'uuid']) for (const p of ['sync', 'log']) old.exec(`DROP TRIGGER IF EXISTS ${p}_${k}_${e.table}`);
+      for (const t of ['sync_state', 'sync_deleted', 'sync_base', 'sync_peers', 'sync_imports', 'change_log']) old.exec(`DROP TABLE ${t}`);
       for (const t of ['photos', 'fuel_entries', 'day_notes', 'settings', 'invoice_batches', 'order_expenses']) old.exec(`ALTER TABLE ${t} DROP COLUMN updated_at`);
       old.exec('ALTER TABLE places DROP COLUMN coords_hidden; PRAGMA user_version = 12');
       old.close();
@@ -357,7 +357,7 @@ async function main() {
       const backup = new DatabaseSync(`${dir}/dochazka-zaloha-pred-prenosem.db`);
       assert.equal((backup.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 12);
       backup.close();
-      assert.equal((await row<{ user_version: number }>('PRAGMA user_version')).user_version, 13);
+      assert.equal((await row<{ user_version: number }>('PRAGMA user_version')).user_version, db.SCHEMA_VERSION);
       const after = await all();
       for (const [t, rows] of Object.entries(before.records)) assert.deepEqual(after.records[t].map((r) => [r.uuid, r.hash]), rows.map((r) => [r.uuid, r.hash]), t);
       assert.match(after.manifest.deviceId, /^[0-9a-f]{32}$/);

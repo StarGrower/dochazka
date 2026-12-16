@@ -179,12 +179,26 @@ export interface TransferRoute {
   points: [string, number, number, number | null, number | null][]; // čas, šířka, délka, přesnost m, rychlost m/s
 }
 
+// Řádek záznamu změn (changeLogSchema.ts).
+export interface TransferChange {
+  uuid: string;
+  at: string;
+  device: string;
+  table: string;
+  record: string; // uuid záznamu
+  day: string | null;
+  title: string;
+  action: string;
+  changes: string; // JSON {sloupec: [předtím, potom]}
+}
+
 export interface TransferPackage {
   manifest: TransferManifest;
   records: Record<string, TransferRecord[]>;
   deleted: TransferTombstone[];
   acks: TransferAck[];
   routes: TransferRoute[];
+  changes: TransferChange[];
   files: Record<string, Uint8Array>; // fotky/<uuid>.jpg, faktury/<uuid verze>.pdf
 }
 
@@ -204,6 +218,7 @@ export function packToZip(p: TransferPackage): Uint8Array {
     'manifest.json': json(p.manifest),
     'data/_smazano.json': json(p.deleted),
     'data/_potvrzeni.json': json(p.acks),
+    'data/_zmeny.json': json(p.changes),
   };
   for (const [table, rows] of Object.entries(p.records)) entries[`data/${table}.json`] = json(rows);
   if (p.routes.length > 0) entries['data/_trasy.json'] = json(p.routes);
@@ -238,6 +253,7 @@ export function unpackZip(zip: Uint8Array, knownSchema: number): TransferPackage
       deleted: read<TransferTombstone>('data/_smazano.json'),
       acks: read<TransferAck>('data/_potvrzeni.json'),
       routes: read<TransferRoute>('data/_trasy.json'),
+      changes: read<TransferChange>('data/_zmeny.json'), // balíček z verze databáze 13 ho nemá
       files,
     };
   } catch {

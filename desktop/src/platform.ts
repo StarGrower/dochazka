@@ -2,6 +2,7 @@
 
 import { invoke as tauriInvoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import { setDatabaseDriver, type BindValue, type Database } from '../../packages/core/database';
 
@@ -103,3 +104,13 @@ export const setSecret = (value: string | null) => invoke<void>('secret_set', { 
 const on = <T>(event: string, fn: (v: T) => void) => (isTauri() ? listen<T>(event, (e) => fn(e.payload)) : Promise.resolve(() => {}));
 export const onFilesOpened = (fn: () => void) => on<null>('files-opened', fn);
 export const onFilesDragged = (fn: (over: boolean) => void) => on<boolean>('files-dragged', fn);
+
+// Zavření okna: `allow` vrátí false, když se má nejdřív zeptat.
+export function onCloseRequested(allow: () => boolean): () => void {
+  if (!isTauri()) return () => {};
+  const off = getCurrentWindow().onCloseRequested((e) => {
+    if (!allow()) e.preventDefault();
+  });
+  return () => void off.then((f) => f());
+}
+export const closeWindow = () => void getCurrentWindow().destroy();

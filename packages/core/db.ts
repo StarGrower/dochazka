@@ -26,6 +26,7 @@
 // se už nevkládají samy, jen se nabídnou - viz lib/workCalc.ts ->
 // dayDefaultsProposal). Zůstává jen kvůli kompatibilitě se starší DB.
 
+import { CHANGE_LOG_TABLE_SQL, changeLogTriggersSql } from './changeLogSchema';
 import { databaseDriver, type Database } from './database';
 import { localDayBounds } from './dayTimeline';
 import { paletteColorAt } from './palette';
@@ -174,6 +175,7 @@ export async function initDb(): Promise<void> {
   );
   if (row && row.count === 0) {
     await seedDefaultCategories(db);
+    await db.execAsync('DELETE FROM change_log'); // předvyplněné stroje nejsou úprava
   }
 }
 
@@ -222,7 +224,7 @@ async function migrateAddCategoryKind(db: Database): Promise<void> {
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -233,6 +235,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 10) return 'dochazka-zaloha-pred-poznamkami.db';
   if (fromVersion === 11) return 'dochazka-zaloha-pred-opravami-faktur.db';
   if (fromVersion === 12) return 'dochazka-zaloha-pred-prenosem.db';
+  if (fromVersion === 13) return 'dochazka-zaloha-pred-zaznamem-zmen.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -307,6 +310,12 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
   if (version < 13) {
     await migrateV13Sync(db);
     await db.execAsync('PRAGMA user_version = 13');
+  }
+  if (version < 14) {
+    // Záznam změn: nová tabulka a triggery, dosavadní data se nemění.
+    await db.execAsync(CHANGE_LOG_TABLE_SQL);
+    await db.execAsync(changeLogTriggersSql());
+    await db.execAsync('PRAGMA user_version = 14');
   }
 }
 
@@ -1409,11 +1418,15 @@ export async function addDayRecord(record: {
 
 export async function updateDayRecord(
   id: number,
-  fields: { quantity: number; unit: RateUnit; rateKc: number; surchargePct?: number; placeId?: number | null; workerId?: number; timeFrom?: string | null; timeTo?: string | null; note?: string }
+  fields: { categoryId?: number; quantity: number; unit: RateUnit; rateKc: number; surchargePct?: number; placeId?: number | null; workerId?: number; timeFrom?: string | null; timeTo?: string | null; note?: string }
 ): Promise<void> {
   const db = await getDb();
   const sets = ['quantity = ?', 'unit = ?', 'rate_kc = ?'];
   const args: (string | number | null)[] = [fields.quantity, fields.unit, fields.rateKc];
+  if (fields.categoryId !== undefined) {
+    sets.push('category_id = ?');
+    args.push(fields.categoryId);
+  }
   if (fields.surchargePct !== undefined) {
     sets.push('surcharge_pct = ?');
     args.push(fields.surchargePct);
@@ -1635,6 +1648,7 @@ export async function wipeAllData(): Promise<void> {
   });
   await seedDefaultCategories(db);
   await seedMachineTemplates(db);
+  await db.execAsync('DELETE FROM change_log');
   // Uvolněné stránky souboru ještě obsahují stará data; VACUUM je přepíše
   // jen ve WAL, do hlavního souboru se to dostane až checkpointem.
   await db.execAsync('VACUUM').catch(() => {});

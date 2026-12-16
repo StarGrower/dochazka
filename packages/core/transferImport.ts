@@ -15,7 +15,7 @@ import type { BindValue, Database } from './database';
 import { SHARED_SETTINGS, SYNC_ENTITIES, type SyncEntity } from './syncSchema';
 import { mapInvoiceJson, NO_ORDER } from './transferData';
 import { compareWithPackage, DELETED, itemKey, summarize, type ImportItem, type ImportPlan } from './transferMerge';
-import { transferError, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
+import { transferError, type TransferChange, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
 import { ME_ID } from './types';
 
 export type ConflictChoice = 'mine' | 'theirs';
@@ -37,7 +37,7 @@ export async function adoptPerson(personUuid: string): Promise<void> {
   if (!(await isPristine())) throw new Error('Profil už obsahuje data.');
   await (await getDb()).withExclusiveTransactionAsync(async (txn) => {
     await txn.runAsync("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('triggers_off', '1')");
-    await txn.execAsync('DELETE FROM work_categories; DELETE FROM machine_templates; DELETE FROM sync_deleted;');
+    await txn.execAsync('DELETE FROM work_categories; DELETE FROM machine_templates; DELETE FROM sync_deleted; DELETE FROM change_log;');
     await txn.runAsync(`DELETE FROM settings WHERE key IN (${SHARED_SETTINGS.map(() => '?').join(', ')})`, SHARED_SETTINGS);
     await txn.runAsync('UPDATE people SET uuid = ? WHERE id = ?', [personUuid, ME_ID]);
     await txn.runAsync("DELETE FROM sync_state WHERE key = 'triggers_off'");
@@ -218,6 +218,18 @@ class Writer {
   }
 }
 
+// Záznam změn se jen doplňuje: co už tu je, zůstává.
+async function writeChanges(txn: Database, changes: TransferChange[]): Promise<void> {
+  for (let i = 0; i < changes.length; i += ROWS_PER_INSERT) {
+    const part = changes.slice(i, i + ROWS_PER_INSERT);
+    await txn.runAsync(
+      `INSERT OR IGNORE INTO change_log (uuid, at, device, table_name, record_uuid, day, title, action, changes_json)
+       VALUES ${part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+      part.flatMap((c) => [c.uuid, c.at, c.device, c.table, c.record, c.day, c.title, c.action, c.changes])
+    );
+  }
+}
+
 // Konflikt bez volby = chyba, nic se nerozhoduje potichu.
 export async function applyImport(p: TransferPackage, choices: Record<string, ConflictChoice>, backupPath: string | null): Promise<ImportPlan> {
   if ((await personUuid()) !== p.manifest.person.uuid) throw new Error('Balíček patří jiné osobě.');
@@ -257,6 +269,7 @@ export async function applyImport(p: TransferPackage, choices: Record<string, Co
       await txn.runAsync('INSERT OR REPLACE INTO sync_deleted (table_name, uuid, deleted_at) VALUES (?, ?, ?)', [i.table, i.uuid, deletedAt.get(itemKey(i.table, i.uuid)) ?? now]);
     }
     await w.writeRoutes(keepMine);
+    await writeChanges(txn, p.changes);
 
     // Základ = co poslala druhá strana, i když u rozdílu platí moje verze
     // (příště je to moje úprava, ne nový rozdíl). Smazané, co jsem nikdy
