@@ -7,8 +7,8 @@ on:
     branches: [main]
     paths:
       - 'modules/dochazka-native/ios/TransferCrypto.swift'
-      - 'lib/transferFormat.ts'
-      - 'lib/sha256.ts'
+      - 'packages/core/transferFormat.ts'
+      - 'packages/core/sha256.ts'
       - 'scripts/dprenos-crypto.ts'
       - 'scripts/transfer-check/**'
       - '.github/workflows/transfer-check.yml'

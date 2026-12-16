@@ -32,7 +32,7 @@ import {
 } from './db';
 import { distanceMeters } from './geo';
 import { formatNumberCs } from './format';
-import { filterRoutePoints, MAX_POINT_ACCURACY_M, MAX_SPEED_MPS, routeDistanceM } from './tripPlan';
+import { filterRoutePoints, KEY_TRIP_BT_LOG, MAX_POINT_ACCURACY_M, MAX_SPEED_MPS, routeDistanceM } from './tripPlan';
 import { formatDelay, KEY_TRIP_LAST_FAILURE } from './trips';
 import type { AppSettings } from './types';
 import { runExclusive } from './visits';
@@ -53,7 +53,6 @@ const KEY_TRIP_MOTION = 'trip_motion'; // JSON MotionState - přežije restart p
 // Sledování zastavené stáním (zácpa, obchod, pumpa) bez nového pobytu:
 // při další události pohybu se obnoví (jinak by zbytek cesty byl bez bodů).
 const KEY_TRIP_PAUSED = 'trip_paused'; // JSON PausedTrip
-export const KEY_TRIP_BT_LOG = 'trip_bt_log'; // JSON [{at, name}] - Bluetooth audio při startu/konci jízdy (etapa 7)
 
 // Etapa 7: název připojeného Bluetooth/CarPlay výstupu (auto) -> návrh
 // vozidla v knize jízd. Jen návrh, nic se samo nepřiřadí.

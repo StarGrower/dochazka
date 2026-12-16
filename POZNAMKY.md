@@ -1599,3 +1599,16 @@ pak navážu etapou 2 (uložená místa).
   zašifrované zálohy ve vybrané složce a heslo pro přenos. Nenechává stopy po
   smazaných (další přenos by jinak smazal data i v počítači), zařízení dostane
   nové ID.
+
+## Společné jádro (packages/core)
+
+- Výpočty, databáze (schéma, migrace, dotazy), výkazy, faktury a přenos jsou
+  v `packages/core` - stejný kód používá telefon i počítač (`desktop/`). Nesmí
+  importovat nic z Expo ani React Native.
+- `lib/<soubor>.ts` zůstává a jen přesměrovává, importy v appce se nemění.
+  Nová společná logika patří do `packages/core`, telefonní do `lib/`.
+- Co se liší, doplní každá platforma: databázi `setDatabaseDriver` (`lib/db.ts`),
+  mapu ve výkazu `setMapSnapshotProvider` (`lib/report.ts`). Upozornění na servis
+  a tankování jsou jen v telefonu (`lib/machines.ts`).
+- `desktop/` má vlastní balíčky, je vyřazený z Metra, typechecku i lintu mobilu
+  a jeho změny nespouštějí iOS build.

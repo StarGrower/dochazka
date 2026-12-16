@@ -18,12 +18,9 @@ Změna na PC zůstává jen na PC, dokud se balíček nepošle zpět do telefonu
 ```
 / (mobilní appka zůstává v kořeni, nic se nestěhuje)
 ├─ app/ components/ lib/ modules/   mobil
-├─ packages/core/                   sdílená logika (čisté TypeScript)
-│   ├─ calc/      hodiny, příplatky, svátky, km, zakázky, stroje, faktury
-│   ├─ format/    čísla, data, IBAN, SPAYD/QR
-│   ├─ db/        schéma, migrace, dotazy nad rozhraním Database
-│   ├─ report/    HTML pro PDF a data pro Excel
-│   └─ transfer/  formát balíčku, porovnání, slučování
+├─ packages/core/                   sdílená logika (čisté TypeScript, bez podsložek)
+│     výpočty, formátování, schéma a dotazy nad rozhraním Database,
+│     HTML pro PDF a data pro Excel, formát balíčku a slučování
 └─ desktop/                         Tauri 2 + React + TypeScript (Vite)
     ├─ src/       obrazovky
     └─ src-tauri/ Rust: SQLite, šifrování, soubory, tisk, ARES, mapy

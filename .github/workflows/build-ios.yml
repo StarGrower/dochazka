@@ -35,6 +35,7 @@ on:
     branches: [main]
     paths-ignore:
       - '**.md'
+      - 'desktop/**'
 
 concurrency:
   group: ios-build-${{ github.ref }}

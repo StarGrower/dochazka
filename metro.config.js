@@ -10,4 +10,7 @@ const config = getDefaultConfig(__dirname);
 
 config.resolver.assetExts.push('wasm');
 
+// Počítačová appka (desktop/) má vlastní balíčky a do telefonu nepatří.
+config.resolver.blockList = [config.resolver.blockList ?? [], /[\\/]desktop[\\/](node_modules|src|src-tauri|dist)[\\/].*/].flat();
+
 module.exports = config;

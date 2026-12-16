@@ -19,6 +19,7 @@ import { AppState } from 'react-native';
 
 import DochazkaNative, { type BackupFileInfo } from '../modules/dochazka-native/src/DochazkaNative';
 import {
+  type Database,
   addDebugLogEntry,
   closeDatabaseForRestore,
   getDatabasePath,
@@ -110,7 +111,7 @@ export async function wasRecoveryKeyShown(): Promise<boolean> {
 
 let running: Promise<BackupRecord | null> | null = null;
 
-async function writeBackup(fileName: string, reason: string, db?: SQLite.SQLiteDatabase): Promise<BackupRecord> {
+async function writeBackup(fileName: string, reason: string, db?: Database): Promise<BackupRecord> {
   const background = AppState.currentState === 'background';
   const tempPath = DochazkaNative.tempFilePath(`snimek-${Date.now()}.db`);
   try {
@@ -177,7 +178,7 @@ export async function runDailyBackupIfDue(reason: string): Promise<void> {
 }
 
 // Před migrací DB (registruje se v app/_layout.tsx přes setPreMigrationHook).
-export async function backupBeforeMigration(db: SQLite.SQLiteDatabase, fromVersion: number): Promise<void> {
+export async function backupBeforeMigration(db: Database, fromVersion: number): Promise<void> {
   if (!isBackupConfigured()) return;
   await writeBackup(`${PRE_MIGRATION_PREFIX}v${fromVersion}-${toIsoDate(new Date())}${EXTENSION}`, `před migrací z v${fromVersion}`, db);
 }
