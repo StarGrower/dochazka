@@ -1,0 +1,29 @@
+# Šifrování přenosu do počítače: soubor ze Swiftu otevře Node a naopak.
+name: Kontrola přenosu (Swift a Node)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'modules/dochazka-native/ios/TransferCrypto.swift'
+      - 'lib/transferFormat.ts'
+      - 'lib/sha256.ts'
+      - 'scripts/dprenos-crypto.ts'
+      - 'scripts/transfer-check/**'
+      - '.github/workflows/transfer-check.yml'
+
+jobs:
+  transfer-check:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/transfer-check/run.sh

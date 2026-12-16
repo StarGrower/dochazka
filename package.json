@@ -58,7 +58,9 @@
     "test:replay": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node private/replay-test.ts && TZ=Europe/Prague node node_modules/.cache/dochazka-tests/private/replay-test.js",
     "test:invoice": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node scripts/test-invoice.ts && TZ=Europe/Prague node node_modules/.cache/dochazka-tests/scripts/test-invoice.js",
     "test:ares": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node scripts/test-ares.ts && TZ=Europe/Prague node node_modules/.cache/dochazka-tests/scripts/test-ares.js",
-    "test:invoice-db": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db node scripts/run-invoice-db-test.js"
+    "test:invoice-db": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db node scripts/run-invoice-db-test.js",
+    "test:transfer": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db-transfer node scripts/run-invoice-db-test.js test-transfer",
+    "dprenos": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node scripts/dprenos-inspect.ts && node node_modules/.cache/dochazka-tests/scripts/dprenos-inspect.js"
   },
   "private": true
 }
