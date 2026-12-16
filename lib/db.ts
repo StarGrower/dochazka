@@ -1536,6 +1536,8 @@ const SETTINGS_KEYS: { [K in keyof AppSettings]: string } = {
   defaultDueDays: 'default_due_days',
   vatPayer: 'vat_payer',
   registryText: 'registry_text',
+  reportDayOrder: 'report_day_order',
+  invoiceDayOrder: 'invoice_day_order',
   invoiceOverdueReminders: 'invoice_overdue_reminders',
   invoiceReminderTemplate: 'invoice_reminder_template',
   routeTrackingEnabled: 'route_tracking_enabled',

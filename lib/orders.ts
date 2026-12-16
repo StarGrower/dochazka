@@ -11,6 +11,7 @@
 // Podklad k faktuře označí všechno nevyfakturované (invoice_batch_id) -
 // nic se nedá vyúčtovat dvakrát. Servis se do nákladů nepočítá.
 
+import { compareStart } from './dayOrder';
 import { getDayNotesBetween, getDb, getVisitsForDay, listCategories, listPlaces } from './db';
 import { toIsoDate } from './format';
 import { computeOrderStats, type OrderStats } from './orderStats';
@@ -495,12 +496,14 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
   const eff = effIn ?? (await effectiveOrders());
   const records = (await db.getAllAsync<{
     category_id: number; category_name: string; color: string; unit: 'hour' | 'day' | 'km'; quantity: number; rate_kc: number;
-    id: number; surcharge_pct: number; date: string; worker_id: number; invoice_batch_id: number | null; note: string;
+    id: number; surcharge_pct: number; date: string; worker_id: number; invoice_batch_id: number | null; note: string; time_from: string | null;
   }>(
-    `SELECT r.id, r.category_id, c.name as category_name, c.color, r.unit, r.quantity, r.rate_kc, r.surcharge_pct, r.date, r.worker_id, r.invoice_batch_id, r.note
-     FROM day_work_records r JOIN work_categories c ON c.id = r.category_id ${workerId !== null ? 'WHERE r.worker_id = ?' : ''} ORDER BY r.date`,
+    `SELECT r.id, r.category_id, c.name as category_name, c.color, r.unit, r.quantity, r.rate_kc, r.surcharge_pct, r.date, r.worker_id, r.invoice_batch_id, r.note, r.time_from
+     FROM day_work_records r JOIN work_categories c ON c.id = r.category_id ${workerId !== null ? 'WHERE r.worker_id = ?' : ''} ORDER BY r.date, r.id`,
     workerId !== null ? [workerId] : []
-  )).filter((r) => eff.records.get(r.id) === orderId);
+  ))
+    .filter((r) => eff.records.get(r.id) === orderId)
+    .sort((a, b) => a.date.localeCompare(b.date) || compareStart(a.time_from, b.time_from)); // rozpis dne podle začátku
   // Přejezdy bez km v Práci a strojích (jinak by se počítaly dvakrát).
   const trips = (await db.getAllAsync<{
     id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null;

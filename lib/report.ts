@@ -9,6 +9,7 @@ import { strToU8, zipSync } from 'fflate';
 
 import DochazkaNative from '../modules/dochazka-native/src/DochazkaNative';
 import { getDayNote, getDayRecords, getTripsForDay, getVisitsForDay, listPlaces, listRoutePointsForTrips } from './db';
+import { compareStart, sortDays } from './dayOrder';
 import { buildDayTimeline, type TimelineStay } from './dayTimeline';
 import { formatDayLabel, formatKc, formatNumberCs, formatQuantity, toIsoDate } from './format';
 import { distanceMeters } from './geo';
@@ -16,7 +17,7 @@ import { holidayName, isWeekend } from './holidays';
 import { formatDurationHM } from './stayProposal';
 import { tripKm } from './tripPlan';
 import { listPeople } from './orders';
-import { ME_ID, type AppSettings, type DayWorkRecordWithCategory, type Place, type VisitWithPlace } from './types';
+import { ME_ID, type AppSettings, type DayOrder, type DayWorkRecordWithCategory, type Place, type VisitWithPlace } from './types';
 import { recordAmountKc } from './workCalc';
 
 export interface ReportOptions {
@@ -26,6 +27,7 @@ export interface ReportOptions {
   withPrices: boolean;
   withMap: boolean;
   detailed: boolean; // pobyty s časy a přejezdy; jinak souhrn po dnech
+  dayOrder?: DayOrder; // pořadí dnů (výchozí od nejstaršího)
   withNotes?: boolean; // poznámky ke dnům (výchozí vypnuto - jde ven šéfovi)
   signatureSvgPath: string | null; // podpis prstem (SVG path ve viewBoxu 0 0 300 100)
   // Doplněk etapy 5: jen jeden pracovník (null / chybí = všichni). Pobyty
@@ -116,7 +118,8 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
     // S filtrem míst: zápisy u vybraných míst + zápisy bez místa ve dnech s pobytem na vybraném místě.
     const records = allRecords
       .filter((r) => workerId === null || r.workerId === workerId)
-      .filter((r) => options.placeIds === null || (r.placeId !== null ? inFilter(r.placeId) : workStays.length > 0));
+      .filter((r) => options.placeIds === null || (r.placeId !== null ? inFilter(r.placeId) : workStays.length > 0))
+      .sort((a, b) => compareStart(a.timeFrom, b.timeFrom));
     const dayTrips = trips.filter(
       (t) => !t.isPrivate && (workerId === null || t.driverId === workerId) && (options.placeIds === null || inFilter(t.toPlaceId) || inFilter(t.fromPlaceId))
     );
@@ -236,8 +239,12 @@ async function mapHtml(day: ReportDay): Promise<string> {
   return routeSvg(routes);
 }
 
+// Data jsou vždy od nejstaršího dne, otáčí se až při výpisu.
+const orderedDays = (data: ReportData) => sortDays(data.days, data.options.dayOrder ?? 'asc');
+
 export async function reportHtml(data: ReportData, settings: AppSettings): Promise<string> {
-  const { options, days, totals } = data;
+  const { options, totals } = data;
+  const days = orderedDays(data);
   const fmtDate = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}`;
   const kc = (n: number) => (options.withPrices ? formatKc(n) : '');
   const profile = [settings.profileName, settings.profileIco ? `IČO ${settings.profileIco}` : '', settings.profileDic ? `DIČ ${settings.profileDic}` : '', settings.profileAddress, settings.profilePhone, settings.profileEmail]
@@ -341,7 +348,7 @@ function rowsForExport(data: ReportData): string[][] {
   const head = ['Datum', 'Den', 'Stroj / práce', 'Pracovník', 'Místo', 'Od', 'Do', 'Množství', 'Jednotka', 'Příplatek %', ...(data.options.withPrices ? ['Sazba Kč', 'Částka Kč'] : []), 'Km přejezdů', ...(withNotes ? ['Poznámka'] : [])];
   const unitName = { hour: 'h', day: 'den', km: 'km' } as const;
   const rows: string[][] = [head];
-  for (const d of data.days) {
+  for (const d of orderedDays(data)) {
     const base = [d.date, d.label.split(' ')[0]];
     const note = withNotes ? [d.note.trim()] : [];
     if (d.records.length === 0) rows.push([...base, '', '', '', '', '', '', '', '', ...(data.options.withPrices ? ['', ''] : []), formatNumberCs(Math.round(d.km * 10) / 10), ...note]);
@@ -367,7 +374,7 @@ function rowsForExport(data: ReportData): string[][] {
 
 function tripRows(data: ReportData): string[][] {
   const rows = [['Datum', 'Odjezd', 'Příjezd', 'Odkud', 'Kam', 'Km', 'Odhad']];
-  for (const d of data.days) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.estimate ? 'ano' : 'ne']);
+  for (const d of orderedDays(data)) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.estimate ? 'ano' : 'ne']);
   return rows;
 }
 

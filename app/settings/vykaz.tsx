@@ -9,18 +9,19 @@ import { File, Paths } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 
+import DayOrderRow from '@/components/DayOrderRow';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import PdfPreview from '@/components/PdfPreview';
 import ScreenHeader from '@/components/ScreenHeader';
 import SignaturePad from '@/components/SignaturePad';
 import ToggleRow from '@/components/ToggleRow';
-import { getSettings, listPlaces } from '@/lib/db';
+import { getSettings, listPlaces, updateSettings } from '@/lib/db';
 import { toIsoDate } from '@/lib/format';
 import { collectReport, reportCsv, reportHtml, reportXlsx, type ReportData, type ReportOptions } from '@/lib/report';
 import { sharePdfFromHtml } from '@/lib/shareFile';
 import { listPeople } from '@/lib/orders';
-import type { AppSettings, Person, Place } from '@/lib/types';
+import type { AppSettings, DayOrder, Person, Place } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type PeriodKey = 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'custom';
@@ -123,6 +124,7 @@ export default function VykazScreen() {
         withMap: withMap && format === 'pdf',
         detailed,
         withNotes,
+        dayOrder: settings.reportDayOrder,
         signatureSvgPath: signing ? signature : null,
       };
       const data = await collectReport(options);
@@ -150,10 +152,17 @@ export default function VykazScreen() {
     }
   };
 
+  // Řazení dnů si appka pamatuje (společně s exportem zakázky).
+  const changeDayOrder = (next: DayOrder) => {
+    setSettings((s) => (s ? { ...s, reportDayOrder: next } : s));
+    updateSettings({ reportDayOrder: next });
+  };
+
   // Volba v náhledu = i volba na obrazovce (platí pak i pro Excel).
   const changePreview = async (change: Partial<ReportOptions>) => {
     if (change.withPrices !== undefined) setWithPrices(change.withPrices);
     if (change.withNotes !== undefined) setWithNotes(change.withNotes);
+    if (change.dayOrder !== undefined) changeDayOrder(change.dayOrder);
     if (!preview || !settings) return;
     setPreviewBusy(true);
     try {
@@ -235,6 +244,7 @@ export default function VykazScreen() {
         <ToggleRow label="S mapou tras" description="Jen PDF; jinak jen souhrn km" value={withMap} onValueChange={setWithMap} />
         <ToggleRow label="Podrobně" description="Pobyty s časy a přejezdy; jinak souhrn po dnech" value={detailed} onValueChange={setDetailed} />
         <ToggleRow label="Zahrnout poznámky ke dnům" description="Výchozí vypnuto - výkaz jde ven" value={withNotes} onValueChange={setWithNotes} />
+        {settings && <DayOrderRow value={settings.reportDayOrder} onChange={changeDayOrder} />}
         <ToggleRow label="Podpis na konci" description="Podepíšeš se prstem" value={signing} onValueChange={setSigning} />
         {signing && <SignaturePad onChange={setSignature} />}
         <Text style={styles.hint}>Soukromá místa a soukromé jízdy se ve výkazu nikdy nezobrazí.</Text>
@@ -262,6 +272,7 @@ export default function VykazScreen() {
         html={preview?.html ?? null}
         title="VÝKAZ PRO ŠÉFA"
         busy={previewBusy}
+        dayOrder={preview ? { value: preview.data.options.dayOrder ?? 'asc', onChange: (v) => changePreview({ dayOrder: v }) } : undefined}
         options={
           preview
             ? [

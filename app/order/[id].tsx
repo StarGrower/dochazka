@@ -9,12 +9,13 @@ import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, Touc
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import BottomSheetModal from '@/components/BottomSheetModal';
+import DayOrderRow from '@/components/DayOrderRow';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import OrderBadge from '@/components/OrderBadge';
 import PdfPreview from '@/components/PdfPreview';
 import ToggleRow from '@/components/ToggleRow';
-import { getSettings } from '@/lib/db';
+import { getSettings, updateSettings } from '@/lib/db';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from '@/lib/format';
 import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { EXPENSE_LABEL, orderReportHtml, orderReportXlsx, type OrderReportKind } from '@/lib/orderReport';
@@ -32,7 +33,7 @@ import {
 } from '@/lib/orders';
 import { BUDGET_WARN_PCT } from '@/lib/orderStats';
 import { safeFileName, shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
-import type { AppSettings, Client, ExpenseCategory, Person } from '@/lib/types';
+import type { AppSettings, Client, DayOrder, ExpenseCategory, Person } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 const SHEET_CLOSE_MS = 400; // animace zavření okna zespodu
@@ -51,9 +52,10 @@ export default function OrderDetailScreen() {
   const [exportOpen, setExportOpen] = useState(false);
   // Poznámky ke dnům jen do interního exportu (pro odběratele nikdy).
   const [exportNotes, setExportNotes] = useState(true);
+  // Řazení dnů v interním exportu - poslední volba se pamatuje (společná s výkazem pro šéfa).
+  const [dayOrder, setDayOrder] = useState<DayOrder>('asc');
   // Náhled PDF exportu (sdílení až z náhledu); HTML se přegeneruje po změně volby.
   const [preview, setPreview] = useState<{ kind: OrderReportKind; detail: OrderDetail; client: Client | null; settings: AppSettings; html: string } | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState<Person[]>([]);
   const [workerFilter, setWorkerFilter] = useState<number | null>(null);
@@ -61,6 +63,7 @@ export default function OrderDetailScreen() {
   const load = useCallback(async () => {
     setDetail(await getOrderDetail(orderId, workerFilter));
     setPeople(await listPeople());
+    setDayOrder((await getSettings()).reportDayOrder);
   }, [orderId, workerFilter]);
 
   // useCallback je NUTNÝ - bez něj se `load` spustí po každém překreslení (oprava 2).
@@ -126,11 +129,11 @@ export default function OrderDetailScreen() {
       if (format === 'pdf') {
         const [settings, clients] = await Promise.all([getSettings(), listClients()]);
         const client = clients.find((c) => c.id === order.clientId) ?? null;
-        const html = orderReportHtml(fresh, kind, settings, client, workerName ?? null, kind === 'internal' && exportNotes);
+        const html = orderReportHtml(fresh, kind, settings, client, workerName ?? null, kind === 'internal' && exportNotes, dayOrder);
         await sheetClosed;
         setPreview({ kind, detail: fresh, client, settings, html });
       } else {
-        await shareBytes(orderReportXlsx(fresh, kind, kind === 'internal' && exportNotes), `${base}.xlsx`, XLSX_MIME, 'Odeslat přehled zakázky');
+        await shareBytes(orderReportXlsx(fresh, kind, kind === 'internal' && exportNotes, dayOrder), `${base}.xlsx`, XLSX_MIME, 'Odeslat přehled zakázky');
       }
     } catch (err) {
       Alert.alert('Export se nepovedl', err instanceof Error ? err.message : String(err));
@@ -139,18 +142,18 @@ export default function OrderDetailScreen() {
     }
   };
 
-  const previewHtml = (p: NonNullable<typeof preview>, notes: boolean) =>
-    orderReportHtml(p.detail, p.kind, p.settings, p.client, workerName ?? null, p.kind === 'internal' && notes);
+  const previewHtml = (p: NonNullable<typeof preview>, notes: boolean, order: DayOrder) =>
+    orderReportHtml(p.detail, p.kind, p.settings, p.client, workerName ?? null, p.kind === 'internal' && notes, order);
 
   const togglePreviewNotes = (next: boolean) => {
     setExportNotes(next);
-    if (!preview) return;
-    setPreviewBusy(true);
-    try {
-      setPreview({ ...preview, html: previewHtml(preview, next) });
-    } finally {
-      setPreviewBusy(false);
-    }
+    if (preview) setPreview({ ...preview, html: previewHtml(preview, next, dayOrder) });
+  };
+
+  const changeDayOrder = (next: DayOrder) => {
+    setDayOrder(next);
+    updateSettings({ reportDayOrder: next });
+    if (preview) setPreview({ ...preview, html: previewHtml(preview, exportNotes, next) });
   };
 
   const sharePreview = async (p: NonNullable<typeof preview>) => {
@@ -480,6 +483,7 @@ export default function OrderDetailScreen() {
             value={exportNotes}
             onValueChange={setExportNotes}
           />
+          <DayOrderRow value={dayOrder} onChange={changeDayOrder} />
         </View>
         {(['client', 'internal'] as OrderReportKind[]).map((kind) => (
           <View key={kind} style={styles.exportRow}>
@@ -496,7 +500,7 @@ export default function OrderDetailScreen() {
       <PdfPreview
         html={preview?.html ?? null}
         title={preview?.kind === 'client' ? 'PRO ODBĚRATELE' : 'INTERNÍ PŘEHLED'}
-        busy={previewBusy}
+        dayOrder={preview?.kind === 'internal' ? { value: dayOrder, onChange: changeDayOrder } : undefined}
         options={preview?.kind === 'internal' ? [{ label: 'Zahrnout poznámky ke dnům', value: exportNotes, onChange: togglePreviewNotes }] : []}
         actions={preview ? [{ label: 'SDÍLET', onPress: () => sharePreview(preview), primary: true }] : []}
         onClose={() => setPreview(null)}

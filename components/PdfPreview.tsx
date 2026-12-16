@@ -9,7 +9,9 @@ import { useRef } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
+import DayOrderRow from './DayOrderRow';
 import ScreenModal, { ModalBarButton } from './ScreenModal';
+import type { DayOrder } from '@/lib/types';
 import { colors, fonts, fs } from '@/theme';
 
 export interface PreviewAction {
@@ -29,13 +31,14 @@ interface PdfPreviewProps {
   title: string;
   actions?: PreviewAction[]; // pořadí zleva doprava, hlavní poslední
   options?: PreviewOption[];
+  dayOrder?: { value: DayOrder; onChange: (next: DayOrder) => void }; // řazení dnů (jen když výpis dny má)
   busy?: boolean; // přegenerování po změně volby
   onClose: () => void;
 }
 
 const BG = '#0B0B0A';
 
-export default function PdfPreview({ html, title, actions = [], options = [], busy = false, onClose }: PdfPreviewProps) {
+export default function PdfPreview({ html, title, actions = [], options = [], dayOrder, busy = false, onClose }: PdfPreviewProps) {
   // Akce (sdílení, potvrzení vystavení) až po zavření náhledu - na iOS se
   // Alert / sdílecí list otevřený během zavírání modalu ztratí.
   const pending = useRef<(() => void) | null>(null);
@@ -75,8 +78,9 @@ export default function PdfPreview({ html, title, actions = [], options = [], bu
           showsVerticalScrollIndicator
         />
       )}
-      {options.length > 0 && (
+      {(options.length > 0 || dayOrder) && (
         <View style={styles.options}>
+          {dayOrder && <DayOrderRow value={dayOrder.value} onChange={dayOrder.onChange} disabled={busy} />}
           {options.map((o) => (
             <View key={o.label} style={styles.option}>
               <Text style={styles.optionLabel}>{o.label}</Text>

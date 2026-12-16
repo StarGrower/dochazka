@@ -3,20 +3,25 @@
 // Vystavená faktura má u každé verze uložené PDF (invoice_versions.pdf) -
 // sdílí se vždy to samé. Jen když uživatel v náhledu změní volbu (příloha,
 // poznámky), vytvoří se PDF pro tohle jedno sdílení a nikam se neukládá.
+// Ukládá se vždy s dny od nejstaršího; při volbě „Od nejnovějšího“ se PDF
+// s výpisem prací vytvoří ze stejného snímku jen v opačném pořadí dnů.
 
 import { type File } from 'expo-file-system';
 import { zipSync } from 'fflate';
 
+import { getSettings } from './db';
 import { invoiceFileName, uniqueNames } from './invoiceFiles';
 import { invoiceFontsCss } from './invoiceFonts';
-import { invoiceHtml } from './invoiceReport';
+import { hasWorkLog, invoiceHtml } from './invoiceReport';
 import { getInvoice, getVersionInvoice, getVersionPdf, listInvoiceVersions, openDraft, setVersionPdf, versionsWithoutPdf } from './invoices';
 import { A4_NO_MARGINS } from './pdfPage';
 import { cacheFile, pdfFileFromHtml } from './shareFile';
-import type { Invoice } from './types';
+import type { DayOrder, Invoice } from './types';
 
-export async function renderInvoicePdf(inv: Invoice, withNotes = false, fileName = invoiceFileName(inv)): Promise<File> {
-  return pdfFileFromHtml(invoiceHtml(inv, { mode: 'print', fontsCss: await invoiceFontsCss(), withNotes }), fileName, A4_NO_MARGINS);
+// `order` nezadané = poslední volba uživatele (platí i pro hromadné sdílení a upomínky).
+export async function renderInvoicePdf(inv: Invoice, withNotes = false, fileName = invoiceFileName(inv), order?: DayOrder): Promise<File> {
+  const dayOrder = order ?? (await getSettings()).invoiceDayOrder;
+  return pdfFileFromHtml(invoiceHtml(inv, { mode: 'print', fontsCss: await invoiceFontsCss(), withNotes, dayOrder }), fileName, A4_NO_MARGINS);
 }
 
 // PDF verze - uložené, jinak vytvořit ze snímku a uložit. Zrušená faktura
@@ -26,9 +31,10 @@ export async function versionPdfFile(versionId: number, fileName?: string): Prom
   if (!inv) throw new Error('Verze faktury nenalezena.');
   const name = fileName ?? invoiceFileName(inv);
   if (inv.status === 'cancelled') return renderInvoicePdf(inv, false, name);
+  if (inv.withWorkLog && hasWorkLog(inv) && (await getSettings()).invoiceDayOrder === 'desc') return renderInvoicePdf(inv, false, name, 'desc');
   const stored = await getVersionPdf(versionId);
   if (stored && stored.length > 0) return cacheFile(stored, name);
-  const file = await renderInvoicePdf(inv, false, name);
+  const file = await renderInvoicePdf(inv, false, name, 'asc');
   await setVersionPdf(versionId, await file.bytes());
   return file;
 }
@@ -76,7 +82,7 @@ export function storeMissingPdfs(): Promise<void> {
     for (const id of await versionsWithoutPdf()) {
       const inv = await getVersionInvoice(id);
       if (!inv) continue;
-      const file = await renderInvoicePdf({ ...inv, status: 'issued' }, false, `verze-${id}.pdf`);
+      const file = await renderInvoicePdf({ ...inv, status: 'issued' }, false, `verze-${id}.pdf`, 'asc');
       await setVersionPdf(id, await file.bytes());
       file.delete();
     }

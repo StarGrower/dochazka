@@ -19,10 +19,11 @@
 // dne, menší šedá kurzíva.
 
 import { formatIban } from './bankAccount';
+import { sortDays } from './dayOrder';
 import { czDate, czDateWithWeekday, daysLabel, formatDecimal, itemTotal, periodLabel, quantityTotalsLabel, summarizeWorkLog, workLogRate, type WorkLogGroup } from './invoiceCalc';
 import { formatKc, formatQuantity } from './format';
 import { invoiceSpayd, qrSvg } from './spayd';
-import type { Invoice, InvoiceItem, InvoiceParty, WorkLogNote, WorkLogRow } from './types';
+import type { DayOrder, Invoice, InvoiceItem, InvoiceParty, WorkLogNote, WorkLogRow } from './types';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
 
@@ -30,6 +31,7 @@ export interface InvoiceHtmlOptions {
   mode: 'print' | 'preview';
   fontsCss?: string; // @font-face s vloženými písmy Barlow (lib/invoiceFonts.ts)
   withNotes?: boolean; // poznámky ke dnům ve výpisu prací (výchozí vypnuto)
+  dayOrder?: DayOrder; // pořadí dnů ve výpisu prací (výchozí od nejstaršího)
 }
 
 const PAGE_W = 794;
@@ -138,7 +140,7 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const bank = inv.payment === 'transfer';
   const iban = bank ? inv.supplier.iban : null;
   const showLog = inv.withWorkLog && hasWorkLog(inv);
-  const log = showLog ? (inv.workLog as WorkLogRow[]) : [];
+  const log = showLog ? sortDays(inv.workLog as WorkLogRow[], opts.dayOrder ?? 'asc') : [];
   const summary = summarizeWorkLog(log);
   const watermark = inv.status === 'draft' ? 'KONCEPT' : inv.status === 'cancelled' ? 'ZRUŠENO' : '';
   const wm = watermark ? `<div class="wm" aria-hidden="true"><span>${watermark}</span></div>` : '';
@@ -151,7 +153,7 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const itemPages = paginate(items, itemHeight, INNER - FOOT - P1_HEAD - THEAD - SAFETY, INNER - FOOT - CONT_HEAD - THEAD - SAFETY, ITEMS_TAIL);
   const recapRows = Math.max(summary.byWork.length, summary.byWorker.length);
   const logTail = 44 + 28 + 22 + recapRows * 32 + 8 + (carryNote ? 40 : 0);
-  // Poznámka dne hned za jeho posledním řádkem (výpis je seřazený podle data).
+  // Poznámka dne hned za jeho posledním řádkem (řádky dne jsou vždy u sebe).
   const notes = new Map((opts.withNotes ? (inv.workNotes ?? []) : []).map((n) => [n.date, n]));
   const entries: LogEntry[] = log.flatMap((row, i) => {
     const note = notes.get(row.date);

@@ -6,6 +6,7 @@
 // za jednotku zaokrouhlené na haléře, faktura = součet položek. Stejné
 // číslo jde do PDF i do QR Platby.
 
+import { compareStart } from './dayOrder';
 import { formatQuantity } from './format';
 import type { InvoiceCarry, InvoiceItem, InvoiceRemainder, RateUnit, WorkLogRow } from './types';
 
@@ -94,21 +95,26 @@ export interface WorkSource {
   quantity: number;
   unit: RateUnit;
   amountKc: number; // včetně příplatku
+  start?: string | null; // začátek HH:MM (pořadí uvnitř dne), null = neznámý
 }
 
-// Řádek za den × druh práce × pracovník × jednotka, seřazeno podle data.
+// Řádek za den × druh práce × pracovník × jednotka, seřazeno podle data a
+// uvnitř dne podle nejdřívějšího začátku (bez času na konci dne).
 export function buildWorkLog(sources: WorkSource[]): WorkLogRow[] {
   const map = new Map<string, WorkLogRow>();
+  const starts = new Map<WorkLogRow, string | null>();
   for (const s of sources) {
     const key = [s.date, s.work, s.worker, s.unit].join('\u0001');
     const row = map.get(key) ?? { date: s.date, work: s.work, worker: s.worker, quantity: 0, unit: s.unit, amountKc: 0 };
     row.quantity += s.quantity;
     row.amountKc += s.amountKc;
     map.set(key, row);
+    const start = starts.get(row);
+    if (start === undefined || compareStart(s.start, start) < 0) starts.set(row, s.start ?? null);
   }
   return [...map.values()]
-    .map((r) => ({ ...r, quantity: round2(r.quantity), amountKc: round2(r.amountKc) }))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.work.localeCompare(b.work, 'cs') || a.worker.localeCompare(b.worker, 'cs') || a.unit.localeCompare(b.unit));
+    .sort((a, b) => a.date.localeCompare(b.date) || compareStart(starts.get(a), starts.get(b)) || a.work.localeCompare(b.work, 'cs') || a.worker.localeCompare(b.worker, 'cs') || a.unit.localeCompare(b.unit))
+    .map((r) => ({ ...r, quantity: round2(r.quantity), amountKc: round2(r.amountKc) }));
 }
 
 // Sazba řádku (částka / množství) - u příplatků průměrná.

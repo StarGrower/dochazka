@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
+import { strFromU8, unzipSync } from 'fflate';
 import { DatabaseSync } from 'node:sqlite';
 
 const dir = process.env.TEST_DB_DIR as string;
@@ -23,6 +24,8 @@ const { versionLabel } = require('../lib/invoiceFiles') as typeof import('../lib
 const { addDaysIso } = require('../lib/invoiceCalc') as typeof import('../lib/invoiceCalc');
 const { planInvoiceReminders, syncInvoiceReminders } = require('../lib/invoiceReminders') as typeof import('../lib/invoiceReminders');
 const { notifications } = require('../modules/dochazka-native/src/DochazkaNative') as unknown as { notifications: Map<string, { body: string; fireAtMs: number; data: string }> };
+const { orderReportHtml, orderReportXlsx } = require('../lib/orderReport') as typeof import('../lib/orderReport');
+const { collectReport, reportHtml, reportXlsx } = require('../lib/report') as typeof import('../lib/report');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 import type { Invoice } from '../lib/types';
@@ -33,7 +36,7 @@ const html = (inv: Invoice) => invoiceHtml(inv, { mode: 'print' });
 async function main() {
   await db.initDb();
   await db.updateSettings({ profileName: 'Dodavatel', bankAccount: '19-2000145399/0800' });
-  const sql = await db.getDb();
+  let sql = await db.getDb();
   const categoryId = (await db.listCategories())[0].id;
   const clientId = await orders.saveClient({ name: 'Odběratel s.r.o.', ico: '12345678', dic: '', address: 'Ulice 1, 123 45 Obec', note: '' });
   const orderId = await orders.saveOrder(null, {
@@ -318,6 +321,46 @@ async function main() {
       const issued = before.filter((i) => i.status !== 'draft');
       assert.equal((await invoices.versionsWithoutPdf()).length, issued.length);
       for (const i of issued) assert.deepEqual((await invoices.listInvoiceVersions(i.id!)).map((v) => [v.version, v.kind, v.totalKc]), [[1, 'issued', i.totalKc]]);
+    }],
+    ['řazení dnů ve výkazech: PDF i Excel, uvnitř dne podle začátku, součty stejné, volba se pamatuje zvlášť', async () => {
+      sql = await db.getDb(); // po testu migrace je spojení nové
+      const second = (await db.listCategories())[1];
+      await addWork('2026-10-21', 2);
+      const row = (await sql.getFirstAsync<{ id: number }>('SELECT MAX(id) as id FROM day_work_records'))!;
+      await sql.runAsync("UPDATE day_work_records SET category_id = ?, time_from = '6:30' WHERE id = ?", [second.id, row.id]);
+      const detail = (await orders.getOrderDetail(orderId))!;
+      const s = await db.getSettings();
+      assert.deepEqual([s.reportDayOrder, s.invoiceDayOrder], ['asc', 'asc']);
+      const dates = (text: string) => [...text.matchAll(/(2[1-8])\. 10\. 2026|2026-10-(2[1-8])/g)].map((m) => Number(m[1] ?? m[2]));
+      const ASC = [21, 22, 23, 26, 27, 28]; // 27. a 28. přidaly testy výš
+      const DESC = [...ASC].reverse();
+      const days = (html: string) => dates(html.slice(html.indexOf('<h2>Po dnech')));
+      assert.deepEqual(days(orderReportHtml(detail, 'internal', s, null)), ASC);
+      assert.deepEqual(days(orderReportHtml(detail, 'internal', s, null, null, true, 'desc')), DESC);
+      const total = (html: string) => html.slice(html.lastIndexOf('<tr class="tot">'));
+      assert.equal(total(orderReportHtml(detail, 'internal', s, null)), total(orderReportHtml(detail, 'internal', s, null, null, true, 'desc')));
+      // detail zakázky v appce beze změny (od nejnovějšího), rozpis dne podle začátku
+      assert.deepEqual(detail.stats.days.map((d) => Number(d.date.slice(8))), DESC);
+      assert.equal(detail.stats.days[detail.stats.days.length - 1].items[0].name, second.name);
+      const sheet = (xlsx: Uint8Array, n: number) => strFromU8(unzipSync(xlsx)[`xl/worksheets/sheet${n}.xml`]);
+      assert.deepEqual(dates(sheet(orderReportXlsx(detail, 'internal'), 3)), ASC);
+      assert.deepEqual(dates(sheet(orderReportXlsx(detail, 'internal', true, 'desc'), 3)), DESC);
+
+      const options = { from: '2026-10-21', to: '2026-10-28', placeIds: null, withPrices: true, withMap: false, detailed: false, signatureSvgPath: null };
+      const data = await collectReport(options);
+      const turned = { ...data, options: { ...options, dayOrder: 'desc' as const } };
+      assert.equal(data.days[0].records[0].categoryName, second.name); // 6:30 před prací bez času
+      const body = (html: string) => html.slice(html.indexOf('<table class="days">'), html.indexOf('<div class="foot">'));
+      const list = (d: typeof data) => reportHtml(d, s).then((html) => [...body(html).matchAll(/(2[1-8])\. říj/g)].map((m) => Number(m[1])));
+      assert.deepEqual(await list(data), ASC);
+      assert.deepEqual(await list(turned), DESC);
+      const uniq = (a: number[]) => [...new Set(a)];
+      assert.deepEqual(uniq(dates(sheet(reportXlsx(data), 1))), ASC);
+      assert.deepEqual(uniq(dates(sheet(reportXlsx(turned), 1))), DESC);
+
+      await db.updateSettings({ reportDayOrder: 'desc' });
+      const after = await db.getSettings();
+      assert.deepEqual([after.reportDayOrder, after.invoiceDayOrder], ['desc', 'asc']);
     }],
   ];
 

@@ -93,6 +93,21 @@ const parseError = (s: string) => {
 };
 
 const tests: Array<[string, () => void]> = [
+  ['řazení dnů: výchozí od nejstaršího, otočí se jen dny, uvnitř dne podle začátku', () => {
+    const h = (date: string, work: string, start: string | null) => ({ date, work, worker: 'Já', quantity: 2, unit: 'hour' as const, amountKc: 700, start });
+    const log = buildWorkLog([h('2026-10-22', 'Bagr', '13:00'), h('2026-10-22', 'Válec', '7:30'), h('2026-10-22', 'Auto', null), h('2026-10-22', 'Bagr', '10:00'), h('2026-10-21', 'Válec', '08:00')]);
+    const inv = sampleInvoice({ workLog: log, workNotes: [{ date: '2026-10-22', note: 'Poznámka dne' }] });
+    const order = (html: string) => [...html.matchAll(/<td class="nw">[^<]* (\d+)\. 10\. 2026<\/td><td class="ell">([^<]*)<|class="dnote"/g)].map((m) => (m[1] ? `${m[1]} ${m[2]}` : 'pozn.'));
+    const asc = invoiceHtml(inv, { mode: 'print', withNotes: true });
+    const desc = invoiceHtml(inv, { mode: 'print', withNotes: true, dayOrder: 'desc' });
+    assert.deepEqual(order(asc), ['21 Válec', '22 Válec', '22 Bagr', '22 Auto', 'pozn.']);
+    assert.deepEqual(order(desc), ['22 Válec', '22 Bagr', '22 Auto', 'pozn.', '21 Válec']);
+    // součty, souhrny, období a počet stran beze změny
+    const tail = (html: string) => html.slice(html.indexOf('<tfoot>'));
+    assert.equal(tail(asc), tail(desc));
+    assert.equal(/Příloha k faktuře[^<]*/.exec(asc)![0], /Příloha k faktuře[^<]*/.exec(desc)![0]);
+    assert.deepEqual([...asc.matchAll(/Strana \d+ z \d+/g)].join(), [...desc.matchAll(/Strana \d+ z \d+/g)].join());
+  }],
   ['mod 11: váhy 6,3,7,9,10,5,8,4,2,1 (číslo doplněné zleva na 10 míst)', () => {
     assert.ok(mod11Ok('2000145399'));
     assert.ok(mod11Ok('19'));

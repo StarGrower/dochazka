@@ -58,10 +58,10 @@ import {
   suggestInvoiceNumber,
 } from '@/lib/invoices';
 import { listClients, saveClient } from '@/lib/orders';
-import { getSettings } from '@/lib/db';
+import { getSettings, updateSettings } from '@/lib/db';
 import { ensureNotificationPermission } from '@/lib/reminders';
 import { sharePdf } from '@/lib/shareFile';
-import type { Client, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceReminder, InvoiceVersion, RemainderMode } from '@/lib/types';
+import type { Client, DayOrder, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceReminder, InvoiceVersion, RemainderMode } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 const DUE_CHOICES = [7, 14, 30];
@@ -79,6 +79,8 @@ export default function InvoiceEditScreen() {
   // Poznámky ke dnům ve výpisu prací - volba v náhledu, při každém otevření
   // vypnuto (faktura jde ven, nic se nepřidá samo).
   const [withNotes, setWithNotes] = useState(false);
+  // Řazení dnů výpisu prací - poslední volba se pamatuje (zvlášť od výkazů).
+  const [dayOrder, setDayOrder] = useState<DayOrder>('asc');
   const [previewBusy, setPreviewBusy] = useState(false);
   const [duePickerOpen, setDuePickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -258,8 +260,8 @@ export default function InvoiceEditScreen() {
     }
   };
 
-  const html = async (doc: Invoice, mode: 'print' | 'preview', notes: boolean) =>
-    invoiceHtml(doc, { mode, fontsCss: await invoiceFontsCss(), withNotes: notes });
+  const html = async (doc: Invoice, notes: boolean, order: DayOrder) =>
+    invoiceHtml(doc, { mode: 'preview', fontsCss: await invoiceFontsCss(), withNotes: notes, dayOrder: order });
 
   const draftDoc = () => {
     const party = newClient && newClient.name.trim() ? newClient : inv.client;
@@ -274,7 +276,9 @@ export default function InvoiceEditScreen() {
       setWithNotes(false);
       setPreviewDoc(doc);
       setPreviewVersion(version);
-      setPreviewHtml(await html(doc, 'preview', false));
+      const order = (await getSettings()).invoiceDayOrder;
+      setDayOrder(order);
+      setPreviewHtml(await html(doc, false, order));
     } finally {
       setBusy(false);
     }
@@ -287,16 +291,19 @@ export default function InvoiceEditScreen() {
 
   // Volby v náhledu mění PDF hned. Příloha se u konceptu přepne i ve
   // faktuře (i u opravy), u vystavené platí jen pro tohle sdílení.
-  const changePreview = async (change: { notes?: boolean; workLog?: boolean }) => {
+  const changePreview = async (change: { notes?: boolean; workLog?: boolean; order?: DayOrder }) => {
     if (!previewDoc) return;
     const notes = change.notes ?? withNotes;
+    const order = change.order ?? dayOrder;
     const doc = change.workLog === undefined ? previewDoc : { ...previewDoc, withWorkLog: change.workLog };
     setWithNotes(notes);
     setPreviewDoc(doc);
     if (change.workLog !== undefined && editable) update({ withWorkLog: change.workLog });
+    setDayOrder(order);
     setPreviewBusy(true);
     try {
-      setPreviewHtml(await html(doc, 'preview', notes));
+      if (change.order) await updateSettings({ invoiceDayOrder: change.order });
+      setPreviewHtml(await html(doc, notes, order));
     } finally {
       setPreviewBusy(false);
     }
@@ -831,6 +838,7 @@ export default function InvoiceEditScreen() {
             : `${correcting ? 'OPRAVA' : 'FAKTURA'} ${previewDoc?.number ?? ''}${previewVersion && versions.length > 1 ? ` · VERZE ${previewVersion.version}` : ''}`
         }
         busy={previewBusy}
+        dayOrder={previewDoc && previewDoc.withWorkLog && hasWorkLog(previewDoc) ? { value: dayOrder, onChange: (v) => changePreview({ order: v }) } : undefined}
         options={
           previewDoc && hasWorkLog(previewDoc)
             ? [

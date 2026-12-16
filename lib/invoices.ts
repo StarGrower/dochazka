@@ -224,8 +224,8 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
   const eff = await effectiveOrders();
   const people = new Map((await listPeople(true)).map((p) => [p.id, p.name]));
   const records = (
-    await db.getAllAsync<{ id: number; date: string; name: string; quantity: number; unit: 'hour' | 'day' | 'km'; rate_kc: number; surcharge_pct: number; worker_id: number; note: string }>(
-      `SELECT r.id, r.date, c.name, r.quantity, r.unit, r.rate_kc, r.surcharge_pct, r.worker_id, r.note
+    await db.getAllAsync<{ id: number; date: string; name: string; quantity: number; unit: 'hour' | 'day' | 'km'; rate_kc: number; surcharge_pct: number; worker_id: number; note: string; time_from: string | null }>(
+      `SELECT r.id, r.date, c.name, r.quantity, r.unit, r.rate_kc, r.surcharge_pct, r.worker_id, r.note, r.time_from
        FROM day_work_records r JOIN work_categories c ON c.id = r.category_id WHERE r.invoice_batch_id IS NULL ORDER BY r.date, r.id`
     )
   ).filter((r) => eff.records.get(r.id) === orderId);
@@ -245,11 +245,13 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
       quantity: r.quantity,
       unit: r.unit,
       amountKc: r.quantity * r.rate_kc * (1 + r.surcharge_pct / 100),
+      start: r.time_from,
     })),
     ...trips.map((t) => {
       const km = tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m });
       const rate = (t.vehicle_category_id !== null ? rates.byId.get(t.vehicle_category_id) : undefined) ?? rates.defaultRate;
-      return { date: toIsoDate(new Date(t.start_at)), work: 'Doprava', worker: people.get(t.driver_id) ?? 'Neznámý', quantity: km, unit: 'km' as const, amountKc: km * rate };
+      const at = new Date(t.start_at);
+      return { date: toIsoDate(at), start: `${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`, work: 'Doprava', worker: people.get(t.driver_id) ?? 'Neznámý', quantity: km, unit: 'km' as const, amountKc: km * rate };
     }),
   ];
   const workLog = buildWorkLog(sources);

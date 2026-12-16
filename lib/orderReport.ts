@@ -4,10 +4,11 @@
 // Poznámky ke dnům jen v interním exportu a jen se zapnutým přepínačem
 // (withNotes) - pod řádkem dne menším šedým písmem, v Excelu sloupec.
 
+import { sortDays } from './dayOrder';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from './format';
 import { orderPeriod, type OrderDetail } from './orders';
 import { esc, LOGO_SVG, xlsxFromSheets } from './report';
-import type { AppSettings, Client, ExpenseCategory } from './types';
+import type { AppSettings, Client, DayOrder, ExpenseCategory } from './types';
 
 export type OrderReportKind = 'client' | 'internal';
 
@@ -31,7 +32,8 @@ export function orderReportHtml(
   settings: AppSettings,
   client: Client | null,
   workerName: string | null = null,
-  withNotes = kind === 'internal'
+  withNotes = kind === 'internal',
+  dayOrder: DayOrder = 'asc' // dny a výdaje v interním výkazu
 ): string {
   const s = d.stats;
   const me = [settings.profileName, settings.profileIco ? `IČO ${settings.profileIco}` : '', settings.profileDic ? `DIČ ${settings.profileDic}` : '', settings.profileAddress]
@@ -71,11 +73,11 @@ export function orderReportHtml(
       parts.push(`<p>Rozpočet ${formatKc(d.order.budgetKc)} · čerpáno ${Math.round(s.budgetPct)} %</p>`);
     }
     if (d.expenses.length > 0) {
-      parts.push(`<h2>Výdaje</h2><table>${d.expenses.map((e) => `<tr><td>${czDate(e.date)}</td><td>${esc(EXPENSE_LABEL[e.category])} · ${esc(e.description)}</td><td class="r">${formatKc(e.amountKc)}</td></tr>`).join('')}</table>`);
+      parts.push(`<h2>Výdaje</h2><table>${sortDays(d.expenses, dayOrder).map((e) => `<tr><td>${czDate(e.date)}</td><td>${esc(EXPENSE_LABEL[e.category])} · ${esc(e.description)}</td><td class="r">${formatKc(e.amountKc)}</td></tr>`).join('')}</table>`);
     }
     if (s.days.length > 0) {
       // Celkem = K fakturaci podle ceníku (u pevné ceny se liší, proto poznámka).
-      const dayRows = s.days.map((x) => {
+      const dayRows = sortDays(s.days, dayOrder).map((x) => {
         const breakdown = x.items.length > 1 ? `<div class="sub">${x.items.map((i) => `${esc(i.name)} ${esc(i.quantityLabel)}`).join(' · ')}</div>` : '';
         const row = `<tr${withNotes && x.note ? ' class="hasnote"' : ''}><td>${czDate(x.date)}${breakdown}</td><td class="r">${x.hours > 0 ? formatHodiny(x.hours) : ''}</td><td class="r">${formatKc(x.amountKc)}</td></tr>`;
         return withNotes && x.note ? `${row}<tr class="note"><td colspan="3">${esc(x.note).replace(/\n/g, '<br/>')}</td></tr>` : row;
@@ -103,7 +105,7 @@ export function orderReportHtml(
   </style></head><body>${parts.join('\n')}</body></html>`;
 }
 
-export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes = kind === 'internal'): Uint8Array {
+export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes = kind === 'internal', dayOrder: DayOrder = 'asc'): Uint8Array {
   const s = d.stats;
   // Čísla zůstávají v buňkách číselná (jdou sčítat), "Kč" / "h" a mezery
   // po tisících doplní formát sloupce.
@@ -120,7 +122,7 @@ export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes
       rows: [
         ['Druh', 'Popis', 'Částka'],
         ['Palivo', `${formatNumberCs(Math.round(s.fuelLiters))} l`, n(-s.fuelCostKc)],
-        ...d.expenses.map((e) => [EXPENSE_LABEL[e.category], `${e.date} ${e.description}`, n(-e.amountKc)]),
+        ...sortDays(d.expenses, dayOrder).map((e) => [EXPENSE_LABEL[e.category], `${e.date} ${e.description}`, n(-e.amountKc)]),
         ['Výsledek', s.kcPerHour !== null ? `${formatKc(s.kcPerHour)}/h` : '', n(s.resultKc)],
       ],
       formats: { 2: 'kc' },
@@ -129,7 +131,7 @@ export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes
       name: 'Po dnech',
       rows: [
         ['Datum', 'Hodiny', 'Částka', 'Rozpis', ...(withNotes ? ['Poznámka'] : [])],
-        ...s.days.map((x) => [
+        ...sortDays(s.days, dayOrder).map((x) => [
           x.date,
           h(x.hours),
           n(x.amountKc),

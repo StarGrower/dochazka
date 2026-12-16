@@ -391,6 +391,9 @@ export type RoundingMode = 'nearest' | 'down' | 'up';
 export type NumpadStepHours = 0.25 | 0.5 | 1;
 export type FontScale = 'normal' | 'large';
 
+// Pořadí dnů ve výpisech: asc = od nejstaršího, desc = od nejnovějšího.
+export type DayOrder = 'asc' | 'desc';
+
 export interface AppSettings {
   // --- Zápisy ---
   defaultDayLengthHours: number; // 0 = proměnná pracovní doba (nic se nepředvyplňuje)
@@ -440,6 +443,8 @@ export interface AppSettings {
   defaultDueDays: number; // výchozí splatnost faktury ve dnech
   vatPayer: boolean; // vypnuto = na faktuře "Nejsem plátce DPH."
   registryText: string; // zápis v rejstříku (pod dodavatelem na faktuře)
+  reportDayOrder: DayOrder; // poslední volba řazení dnů ve výkazech
+  invoiceDayOrder: DayOrder; // totéž pro výpis prací na faktuře
   invoiceOverdueReminders: boolean; // upozornění den a 8 dní po splatnosti (lib/invoiceReminders.ts)
   invoiceReminderTemplate: string; // text upomínky se zástupnými {cislo}, {castka}, … (lib/invoiceReminderText.ts)
   // --- Trasy jízd (etapa 3) ---
@@ -494,6 +499,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultDueDays: 7,
   vatPayer: false,
   registryText: 'Fyzická osoba zapsaná v živnostenském rejstříku.',
+  reportDayOrder: 'asc',
+  invoiceDayOrder: 'asc',
   invoiceOverdueReminders: true,
   invoiceReminderTemplate:
     'Dobrý den, dovoluji si připomenout fakturu č. {cislo} na {castka} se splatností {splatnost}, kterou zatím neevidujeme jako uhrazenou. Číslo účtu {ucet}, VS {vs}. Pokud už je zaplaceno, považujte zprávu za bezpředmětnou. Děkuji, {jmeno}',
