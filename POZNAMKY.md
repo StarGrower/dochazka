@@ -1567,3 +1567,35 @@ pak navážu etapou 2 (uložená místa).
 - PDF u verze faktury se ukládá vždy od nejstaršího; s volbou „Od
   nejnovějšího“ se pro sdílení vytvoří ze stejného snímku.
 - Detail zakázky › Po dnech zůstává od nejnovějšího.
+
+## Přenos do počítače (.dprenos, migrace v13)
+
+- Nastavení › Přenos do počítače: vše / období / jedna zakázka, výchozí „Bez
+  přesných poloh“. Soubor `Dochazka_{Jmeno}_{RRRR-MM-DD}.dprenos` se sdílí
+  přes systémové Sdílet. Částečný export bere i záznamy, na které se odkazuje.
+- Formát popisuje `lib/transferFormat.ts`: PBKDF2-HMAC-SHA256 (600 000
+  iterací, parametry v hlavičce), AES-256-GCM, kontrolní součet na konci.
+  Osoba, zařízení, rozsah a počty jsou uvnitř šifry, ne v otevřené hlavičce.
+- Šifruje Swift (`TransferCrypto.swift`), v Node `scripts/dprenos-crypto.ts`.
+  Shodu hlídá workflow `transfer-check.yml`. Heslo je v Klíčence jen v tomhle
+  telefonu a v JS se nečte.
+- „Bez poloh“ vynechá souřadnice pobytů, přejezdů, tankování a míst, trasy i
+  metadata fotek, včetně otisků souřadnic. Ladicí deník, surové události
+  polohy a cache obcí se nepřenášejí nikdy.
+- Migrace v13 (předem kopie `dochazka-zaloha-pred-prenosem.db`): `uuid` a
+  `updated_at` u všech přenášených tabulek, `sync_deleted` (stopy po smazaných),
+  `sync_state` (zařízení, větev, pořadí balíčku), `sync_base` (otisky z
+  posledního přenosu). Čas změny a stopy zapisují triggery (`lib/syncSchema.ts`).
+- Pobyty: přepočet dřív všechny odvozené pobyty smazal a vložil s novým UUID,
+  takže by se v počítači zdvojily. Teď se spárují (`lib/visitMatch.ts`),
+  UUID zůstává a nezměněný pobyt se vůbec nezapisuje.
+- Obnova ze zálohy = totéž zařízení, nová větev.
+- Import je jen připravený (`readTransfer`, `lib/transferMerge.ts` - porovnání
+  nasucho). Zapne se s etapou C, spolu s předáním vystavování faktur.
+- Kontrola souboru bez počítačové appky: `npm run dprenos -- "cesta"`.
+  Testy: `npm run test:transfer`.
+- Smazat všechna data: opravdu všechny tabulky, kopie databáze z doby před
+  aktualizacemi a dočasné soubory; potvrzuje se slovem SMAZAT. Zůstávají
+  zašifrované zálohy ve vybrané složce a heslo pro přenos. Nenechává stopy po
+  smazaných (další přenos by jinak smazal data i v počítači), zařízení dostane
+  nové ID.
