@@ -8,7 +8,7 @@ import { makePdf, pickSave, writeFile } from './platform';
 export function paperHtml(html: string, page: PdfPage): string {
   const m = page.margins;
   const paper = `@page{size:${page.width}pt ${page.height}pt;margin:${m.top}pt ${m.right}pt ${m.bottom}pt ${m.left}pt}`;
-  const flow = m.top === 0 ? '' : '@media print{html,body{margin:0!important}tr,img{break-inside:avoid}tr:has(img){break-before:avoid}}'; // faktura má okraje v sobě
+  const flow = m.top === 0 ? '' : '@media print{html,body{margin:0!important}tr,img{break-inside:avoid}tr.det{break-before:avoid}}'; // faktura má okraje v sobě
   return html.replace(/@page\{[^}]*\}/g, '').replace('</head>', `<style>${paper}${flow}</style></head>`);
 }
 
