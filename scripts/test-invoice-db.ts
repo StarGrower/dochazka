@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
+import { DatabaseSync } from 'node:sqlite';
 
 const dir = process.env.TEST_DB_DIR as string;
 fs.rmSync(dir, { recursive: true, force: true });
@@ -283,6 +284,40 @@ async function main() {
       await syncInvoiceReminders(now);
       assert.equal(notifications.size, 0);
       assert.equal((await db.listReminderStates('inv|')).length, 0);
+    }],
+    ['záloha: snímek databáze obsahuje faktury, položky, verze i s PDF, odběratele, upomínky a nastavení', async () => {
+      const path = `${dir}/snimek.db`;
+      await db.snapshotDatabaseTo(path); // totéž, co lib/backup.ts šifruje do iCloudu
+      const copy = new DatabaseSync(path);
+      const live = await db.getDb();
+      for (const table of ['invoices', 'invoice_items', 'invoice_versions', 'invoice_reminders', 'invoice_batches', 'clients', 'settings']) {
+        const n = (await live.getFirstAsync<{ c: number }>(`SELECT COUNT(*) as c FROM ${table}`))!.c;
+        assert.ok(n > 0, `${table} je prázdná`);
+        assert.equal((copy.prepare(`SELECT COUNT(*) as c FROM ${table}`).get() as { c: number }).c, n, table);
+      }
+      const pdf = copy.prepare('SELECT pdf FROM invoice_versions WHERE pdf IS NOT NULL').get() as { pdf: Uint8Array };
+      assert.deepEqual([...pdf.pdf], [37, 80, 68, 70, 0, 255]);
+      assert.ok(copy.prepare("SELECT 1 FROM settings WHERE key = 'invoice_overdue_reminders'").get());
+      copy.close();
+    }],
+    ['migrace v11 -> v12: záloha předem, data zůstanou, vystavené faktury dostanou verzi 1, splatnost 14 -> 7', async () => {
+      const path = await db.getDatabasePath();
+      const before = await invoices.listInvoices();
+      const details = await Promise.all(before.map((i) => invoices.getInvoice(i.id!)));
+      await db.closeDatabaseForRestore();
+      const old = new DatabaseSync(path);
+      old.exec("DROP TABLE invoice_versions; DROP TABLE invoice_reminders; INSERT OR REPLACE INTO settings (key, value) VALUES ('default_due_days', '14'); PRAGMA user_version = 11;");
+      old.close();
+      await db.initDb();
+      const backup = new DatabaseSync(`${dir}/dochazka-zaloha-pred-opravami-faktur.db`);
+      assert.equal((backup.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 11);
+      assert.equal((backup.prepare('SELECT COUNT(*) as c FROM invoices').get() as { c: number }).c >= before.length, true);
+      backup.close();
+      assert.deepEqual(await Promise.all(before.map((i) => invoices.getInvoice(i.id!))), details);
+      assert.equal((await db.getSettings()).defaultDueDays, 7);
+      const issued = before.filter((i) => i.status !== 'draft');
+      assert.equal((await invoices.versionsWithoutPdf()).length, issued.length);
+      for (const i of issued) assert.deepEqual((await invoices.listInvoiceVersions(i.id!)).map((v) => [v.version, v.kind, v.totalKc]), [[1, 'issued', i.totalKc]]);
     }],
   ];
 

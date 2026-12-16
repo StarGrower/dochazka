@@ -5,6 +5,7 @@ const dir = process.env.TEST_DB_DIR;
 function wrap(db, path) {
   const api = {
     databasePath: path,
+    async closeAsync() { db.close(); },
     async execAsync(sql) { db.exec(sql); },
     async runAsync(sql, params = []) {
       const r = db.prepare(sql).run(...params);
