@@ -11,6 +11,15 @@
       "supportsTablet": false,
       "bundleIdentifier": "cz.kalensky.dochazka",
       "infoPlist": {
+        "LSSupportsOpeningDocumentsInPlace": false,
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Docházka - přenos",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": ["cz.kalensky.dochazka.dprenos"]
+          }
+        ],
         "UTExportedTypeDeclarations": [
           {
             "UTTypeIdentifier": "cz.kalensky.dochazka.dprenos",

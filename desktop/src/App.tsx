@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import '../../packages/core/machines'; // napojí náklady na naftu do zakázek
+import { countOwnChanges } from '../../packages/core/changeLog';
 import { monthLabel, todayIso } from '../../packages/core/format';
 import { lastImport, type ImportLog } from '../../packages/core/transferImport';
 import { undoLastImport } from './importFlow';
@@ -13,10 +14,11 @@ import Day, { type Unsaved } from './screens/Day';
 import Import from './screens/Import';
 import Orders, { type OrderView } from './screens/Orders';
 import Overview from './screens/Overview';
+import Send from './screens/Send';
 import { AskHost } from './dialog';
 import { Icon, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'import';
+type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'import' | 'send';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -42,6 +44,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [lost, setLost] = useState(0); // kolik úprav by vrácení zahodilo
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // po načtení / vrácení překreslit
   const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne
@@ -152,9 +155,9 @@ export default function App() {
         </nav>
         <div className="bottom">
           <button className="btn p" disabled={locked || !ready} onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
-          <button className="btn" disabled title="Přibude v další etapě"><Icon name="poslat" size={18} />Poslat do telefonu</button>
+          <button className="btn" disabled={locked || !profile} onClick={() => go('send')}><Icon name="poslat" size={18} />Poslat do telefonu</button>
           <div className="muted small" style={{ padding: '4px 6px' }}>{last ? `Poslední přenos: ${whenText(last.importedAt)}` : 'Zatím bez přenosu'}</div>
-          {last?.backupPath && <button className="btn" disabled={locked} onClick={() => leave(() => setAsking(true))}>Vrátit poslední načtení</button>}
+          {last?.backupPath && <button className="btn" disabled={locked} onClick={() => leave(() => countOwnChanges(last.importedAt).then((n) => { setLost(n); setAsking(true); }).catch(onError))}>Vrátit poslední načtení</button>}
         </div>
       </aside>
 
@@ -190,6 +193,8 @@ export default function App() {
           <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
         ) : screen === 'orders' ? (
           <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
+        ) : screen === 'send' ? (
+          <Send profile={profile} onDone={() => go('overview')} />
         ) : screen === 'changes' ? (
           <Changes onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
         ) : (
@@ -225,6 +230,7 @@ export default function App() {
           <div>
             <h2 className="cd" id="vratit">Vrátit poslední načtení?</h2>
             <p>Data ({profile?.name}) se vrátí do stavu před načtením {whenText(last.importedAt)}. Z telefonu je můžeš kdykoli načíst znovu.</p>
+            {lost > 0 && <p className="red">Úpravy udělané od té doby na tomhle počítači se ztratí (záznamů: {lost}). Které to jsou, ukazuje Záznam změn.</p>}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button className="btn" onClick={() => setAsking(false)} disabled={busy} autoFocus>Nechat</button>
               <button className="btn p" onClick={undo} disabled={busy}>{busy ? 'Vracím…' : 'Vrátit načtení'}</button>

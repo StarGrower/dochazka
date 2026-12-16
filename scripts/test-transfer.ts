@@ -301,10 +301,13 @@ async function main() {
     }],
     ['export a porovnání téhož balíčku = 0 změn; úprava, smazání a starší balíček', async () => {
       const p = await all();
+      p.manifest.deviceId = 'b'.repeat(32); // jako by přišel z druhého zařízení
       const total = Object.values(p.records).flat().length + p.deleted.length;
       const zero = { same: total, add: 0, take: 0, delete: 0, keep: 0, conflict: 0 };
       assert.deepEqual(await merge.planImport(p), { older: false, counts: zero, changes: [] });
-      assert.deepEqual((await merge.planImport(await pack({ scope: { kind: 'all' }, noLocations: true }))).counts, zero);
+      const none = await pack({ scope: { kind: 'all' }, noLocations: true });
+      none.manifest.deviceId = p.manifest.deviceId;
+      assert.deepEqual((await merge.planImport(none)).counts, zero);
 
       // moje úprava po přenosu, který už druhá strana potvrdila (má základ)
       const note = p.records.day_notes[0];

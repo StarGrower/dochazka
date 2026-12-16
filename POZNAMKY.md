@@ -1664,3 +1664,11 @@ pak navážu etapou 2 (uložená místa).
 - `desktop/src/screens/Orders.tsx` (seznam), `OrderDetail.tsx`, `OrderEdit.tsx`, `OrderAssign.tsx`, `Clients.tsx`. Všechny výpočty i zápisy jsou funkce z `packages/core/orders.ts`, tedy stejné jako v telefonu.
 - ARES: okno smí na internet jen na `ares.gov.cz` (a mapové dlaždice), viz `csp` v `tauri.conf.json`. Dotaz odejde až po kliknutí na „Doplnit“ nebo „Najít“ a obsahuje jen IČO nebo název.
 - Otázky ano/ne: `ask()` z `desktop/src/dialog.tsx`, ne `confirm()`.
+
+## Přenos zpátky do telefonu (etapa C3)
+- **Základ ze dvou stran** (`transferMerge.ts`): co jsem naposledy dostal (`sync_base`) a co druhá strana potvrdila (`acks` v balíčku). Platí novější, pozná se podle pořadí balíčků (`newerBase`, `syncPeers.ts`, v manifestu `seen`). Když to nejde poznat, musí oba vést ke stejnému výsledku, jinak je to konflikt. Nikdy tichý přepis.
+- **Samé prázdné polohy se neposílají** (`buildPackage`): počítač s daty „bez poloh“ by jinak v telefonu smazal skutečné souřadnice.
+- **Vystavování faktur** (`issuer.ts`): vystavuje jedno zařízení, `issueInvoice`, `startCorrection` a `correctInvoice` to hlídají samy. Roli předává dosavadní vystavovatel v souboru se všemi daty a přestává hned; stav `offered` se opakuje v dalších souborech, dokud ho druhá strana nepotvrdí. `term` roste s každým předáním, starší zpráva novější stav nezmění. Po vrácení přenosu nebo obnově zálohy viz `issuerAfterRollback`.
+- **Telefon**: `app/settings/nacteni.tsx` (náhled, rozdíly, načtení), `app/settings/zmeny.tsx`, otevření ze Souborů `app/+native-intent.ts` + `CFBundleDocumentTypes` v `app.json`. Záloha před načtením leží vedle databáze; v `sync_imports.backup_path` je jen název, protože cesta ke složce appky se po aktualizaci mění.
+- **Počítač**: `desktop/src/screens/Send.tsx`. Okno smí zapisovat jen do souborů a složek, které člověk vybral (`may_write` v `lib.rs`).
+- `.expo/types/router.d.ts` se negeneruje samo při `tsc`; po přidání obrazovky hlásí neznámou cestu, dokud se nespustí `expo start`.

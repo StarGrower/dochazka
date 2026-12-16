@@ -14,6 +14,7 @@
 
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 
+import type { TransferIssuer } from './issuer';
 import { sha256Hex } from './sha256';
 
 export const TRANSFER_FORMAT = 1;
@@ -24,7 +25,7 @@ export const PBKDF2_ITERATIONS = 600_000;
 export const PBKDF2_MAX_ITERATIONS = 10_000_000; // víc = poškozený nebo podvržený soubor
 export const MIN_PASSWORD_LENGTH = 12;
 
-export type TransferErrorCode = 'not_transfer' | 'is_backup' | 'corrupt' | 'newer' | 'password';
+export type TransferErrorCode = 'not_transfer' | 'is_backup' | 'corrupt' | 'newer' | 'password' | 'own';
 
 export class TransferError extends Error {
   code: TransferErrorCode;
@@ -40,6 +41,7 @@ export const TRANSFER_MESSAGES: Record<TransferErrorCode, string> = {
   corrupt: 'Soubor je poškozený nebo neúplný. Pošli ho znovu.',
   newer: 'Soubor je z novější verze Docházky. Nejdřív aktualizuj tuhle appku.',
   password: 'Špatné heslo pro přenos.',
+  own: 'Tenhle soubor vznikl na tomhle zařízení. Načti ho na tom druhém.',
 };
 export const transferError = (code: TransferErrorCode) => new TransferError(code, TRANSFER_MESSAGES[code]);
 
@@ -147,7 +149,10 @@ export interface TransferManifest {
   seq: number; // pořadí balíčku v rámci větve
   deviceId: string;
   branchId: string;
-  issuingDeviceId: string; // kdo vystavuje faktury (číselnou řadu)
+  issuingDeviceId: string; // kdo vystavuje faktury (číselnou řadu); '' = jiné zařízení
+  issuer?: TransferIssuer; // chybí v balíčcích před etapou C
+  // Co odesílatel naposledy načetl: pořadí balíčku vůbec a balíčku se všemi daty.
+  seen?: { deviceId: string; branchId: string; any: number; full: number }[];
   person: { uuid: string; name: string };
   createdAt: string;
   scope: TransferScope;

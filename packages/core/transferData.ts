@@ -15,7 +15,9 @@
 
 import { getDb, getSettings, getSyncState, nextExportSeq, SCHEMA_VERSION } from './db';
 import { toIsoDate } from './format';
+import { getIssuer, issuerForPackage, saveIssuer, type IssuerState } from './issuer';
 import { effectiveOrders } from './orders';
+import { seenPackages } from './syncPeers';
 import { SHARED_SETTINGS, SYNC_ENTITIES, UUID_SQL, type SyncEntity } from './syncSchema';
 import {
   contentHash,
@@ -39,6 +41,7 @@ export type ExportScope = { kind: 'all' } | { kind: 'period'; from: string; to: 
 export interface ExportOptions {
   scope: ExportScope;
   noLocations: boolean;
+  handOver?: boolean; // předat druhé straně vystavování faktur (jen se všemi daty)
 }
 
 interface Loaded {
@@ -310,8 +313,17 @@ function fromBase64(text: string): Uint8Array {
 
 export async function buildPackage(options: ExportOptions): Promise<TransferPackage> {
   const db = await getDb();
+  const { issuer } = issuerForPackage(await getIssuer(), options.handOver ?? false, options.scope.kind === 'all');
   const withGeo = !options.noLocations;
   const { records, chosen } = await collectRecords(options.scope, withGeo);
+  // Samé prázdné polohy = odesílatel je nezná (data bez poloh); poslané by
+  // na druhé straně smazaly ty skutečné.
+  for (const r of Object.values(records).flat()) {
+    if (r.geo && Object.values(r.geo).every((v) => v === null)) {
+      delete r.geo;
+      delete r.geoHash;
+    }
+  }
   const files: Record<string, Uint8Array> = {};
 
   for (const p of chosen.get('photos')!) {
@@ -363,7 +375,9 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
     seq,
     deviceId,
     branchId,
-    issuingDeviceId: deviceId, // než bude předání na počítač (etapa C), vystavuje telefon
+    issuingDeviceId: issuer.who === 'sender' ? deviceId : '',
+    issuer,
+    seen: await seenPackages(),
     person: { uuid: String(me?.uuid ?? ''), name: profileName.trim() || String(me?.name ?? 'Já') },
     createdAt: new Date().toISOString(),
     scope: scopeForManifest(options.scope, chosen),
@@ -379,6 +393,12 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
     },
   };
   return { manifest, records, deleted, acks, routes, changes, files };
+}
+
+// Po zapsání souboru s předáním: tohle zařízení přestává vystavovat.
+export async function confirmHandOver(p: TransferPackage): Promise<void> {
+  const { issuer } = p.manifest;
+  if (issuer?.who === 'receiver') await saveIssuer({ role: 'offered', term: issuer.term } satisfies IssuerState);
 }
 
 function scopeForManifest(scope: ExportScope, chosen: Map<string, Set<Row>>): TransferScope {

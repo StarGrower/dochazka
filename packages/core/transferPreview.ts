@@ -2,6 +2,7 @@
 // liší. Jen texty nad výsledkem transferMerge.ts, nic nerozhoduje.
 
 import { formatDayLong, formatKc, formatNumberCs, formatQuantity, toIsoDate } from './format';
+import { issuerAfterImport, type IssuerState } from './issuer';
 import { SYNC_ENTITIES } from './syncSchema';
 import { itemKey, type Comparison, type ImportItem, type MergeAction } from './transferMerge';
 import type { TransferPackage, TransferRecord, TransferValue } from './transferFormat';
@@ -25,6 +26,8 @@ export interface PreviewItem {
 
 export interface ImportPreview {
   older: boolean;
+  duplicateNumbers: string[]; // dvě různé faktury se stejným číslem
+  issuer: 'me' | 'other' | null; // kdo bude po načtení vystavovat faktury; null = beze změny
   newDays: number;
   added: number;
   changed: number;
@@ -67,7 +70,9 @@ const isoDay = (v: unknown): string | null => (typeof v !== 'string' ? null : /^
 const time = (v: unknown) => (typeof v === 'string' ? new Date(v).toLocaleTimeString('cs-CZ', { hour: 'numeric', minute: '2-digit' }) : '?');
 const shorten = (s: string) => (s.length > 60 ? `${s.slice(0, 57)}…` : s);
 
-export function buildPreview(c: Comparison, p: TransferPackage): ImportPreview {
+export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerState): ImportPreview {
+  const issuer = issuerAfterImport(mine, p.manifest.issuer ?? { who: 'sender', term: 0 }, p.manifest.scope.kind === 'all');
+  const iIssue = issuer.role === 'me';
   const names = new Map<string, string>();
   const remember = (table: string, r: TransferRecord | null) => {
     if (r) names.set(itemKey(table, r.uuid), String(r.data.name ?? r.data.number ?? ''));
@@ -169,6 +174,8 @@ export function buildPreview(c: Comparison, p: TransferPackage): ImportPreview {
   const count = (...a: MergeAction[]) => c.items.filter((i) => a.includes(i.action)).length;
   return {
     older: c.older,
+    duplicateNumbers: c.duplicateNumbers,
+    issuer: c.older || iIssue === (mine.role === 'me') ? null : iIssue ? 'me' : 'other',
     newDays: [...addedDays].filter((d) => !mineDays.has(d)).length,
     added: count('add'),
     changed: count('take'),

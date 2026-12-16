@@ -2,6 +2,7 @@
 // zápis, a vrácení. Rozhodování a zápis dělá společné jádro.
 
 import { getDb, SCHEMA_VERSION, snapshotDatabaseTo } from '../../packages/core/db';
+import { getIssuer, issuerAfterRollback, saveIssuer } from '../../packages/core/issuer';
 import { NEW_SYNC_BRANCH_SQL } from '../../packages/core/syncSchema';
 import { readEnvelope, transferError, TransferError, unpackZip, type Envelope, type TransferPackage } from '../../packages/core/transferFormat';
 import { adoptPerson, applyImport, isPristine, lastImport, type ConflictChoice } from '../../packages/core/transferImport';
@@ -21,7 +22,7 @@ export async function openFile(path: string): Promise<OpenedFile> {
 }
 
 // Uložená hesla (každý telefon může mít jiné), poslední použité první.
-async function savedPasswords(): Promise<string[]> {
+export async function savedPasswords(): Promise<string[]> {
   try {
     const list = JSON.parse((await getSecret()) ?? '[]') as unknown;
     return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
@@ -46,9 +47,11 @@ export async function unlockWithSaved(f: OpenedFile): Promise<TransferPackage | 
 
 export async function unlock(f: OpenedFile, password: string, remember: boolean): Promise<TransferPackage> {
   const p = unpackZip(await openSealed(f.envelope, password), SCHEMA_VERSION);
-  if (remember) await setSecret(JSON.stringify([password, ...(await savedPasswords()).filter((x) => x !== password)].slice(0, 10)));
+  if (remember) await rememberPassword(password);
   return p;
 }
+
+export const rememberPassword = async (password: string) => setSecret(JSON.stringify([password, ...(await savedPasswords()).filter((x) => x !== password)].slice(0, 10)));
 
 export const forgetPasswords = () => setSecret(null);
 
@@ -66,7 +69,7 @@ export async function prepare(pkg: TransferPackage): Promise<Prepared> {
   const isNew = !(await listProfiles()).some((p) => p.id === uuid);
   await activate(uuid);
   if (await isPristine()) await adoptPerson(uuid);
-  return { pkg, preview: buildPreview(await compareWithPackage(pkg), pkg), isNew, previous };
+  return { pkg, preview: buildPreview(await compareWithPackage(pkg), pkg, await getIssuer()), isNew, previous };
 }
 
 export async function cancel(p: Prepared): Promise<void> {
@@ -90,6 +93,7 @@ export async function undoLastImport(): Promise<void> {
   const id = activeProfile();
   const last = await lastImport();
   if (!id || !last?.backupPath) throw new Error('Není co vrátit.');
+  const issuer = await getIssuer();
   await closeActive();
   try {
     await restoreBackup(id, last.backupPath);
@@ -97,6 +101,7 @@ export async function undoLastImport(): Promise<void> {
     await activate(id);
   }
   await (await getDb()).execAsync(NEW_SYNC_BRANCH_SQL); // historie se rozešla
+  await saveIssuer(issuerAfterRollback(issuer, await getIssuer()));
   if (!(await lastImport()) && (await isPristine())) {
     await dropProfile(id);
     const [next] = await listProfiles();

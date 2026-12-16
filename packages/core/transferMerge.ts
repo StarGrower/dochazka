@@ -1,5 +1,5 @@
 // Porovnání balíčku s databází - co by import udělal. Nic nezapisuje, zápis
-// je v transferImport.ts. V telefonu zatím není zapojené (etapa C).
+// je v transferImport.ts.
 //
 // Rozhoduje otisk obsahu, ne čas (hodiny telefonu a počítače se liší).
 // "Základ" = otisk verze z posledního úspěšného přenosu s daným zařízením:
@@ -7,6 +7,9 @@
 //   moje = základ             vzít z balíčku (i smazání)
 //   balíček = základ          nechat moje
 //   jinak                     konflikt, rozhodne člověk
+// Základ znám ze dvou stran: co jsem naposledy dostal já (sync_base) a co
+// druhá strana potvrdila, že dostala ode mě (acks v balíčku). Platí novější;
+// když to nejde poznat, musí oba vést ke stejnému výsledku, jinak konflikt.
 // Bez základu (první přenos): stejný obsah nic, jiný konflikt. Co v balíčku
 // chybí, se nemaže - maže jen výslovný tombstone.
 //
@@ -15,10 +18,11 @@
 // záznam lišil od balíčku a příště by vypadal jako moje úprava. Až odkazovaný
 // záznam přijde, otisk se změní a odkaz se doplní.
 
-import { getDb } from './db';
+import { getDb, getSyncState } from './db';
 import { SYNC_ENTITIES, type SyncEntity } from './syncSchema';
+import { getPeerState } from './syncPeers';
 import { collectRecords, mapInvoiceJson, NO_ORDER } from './transferData';
-import { contentHash, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
+import { contentHash, transferError, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
 
 export const DELETED = 'smazano';
 
@@ -46,6 +50,14 @@ export function decide(local: Version | null, base: Version | null, incoming: Ve
   return 'conflict';
 }
 
+// Novější ze dvou známých základů. null = nejde poznat.
+export function newerBase(seen: { any: number; full: number } | null, peer: { exportSeq: number; seenAtFull: number } | null): 'ack' | 'base' | null {
+  if (!seen || !peer) return null;
+  if (seen.full > peer.exportSeq) return 'ack'; // načetli můj balíček, který vznikl až po mém posledním načtení
+  if (seen.any === peer.seenAtFull) return 'base'; // od mého posledního načtení ode mě nic nedostali
+  return null;
+}
+
 export interface ImportItem {
   table: string;
   uuid: string;
@@ -58,6 +70,7 @@ export interface ImportItem {
 export interface Comparison {
   older: boolean; // už byl načtený novější balíček z téhož zařízení - nic se nezmění
   items: ImportItem[];
+  duplicateNumbers: string[]; // čísla, která má moje vystavená faktura i jiná z balíčku
 }
 
 export const itemKey = (table: string, uuid: string) => `${table}/${uuid}`;
@@ -82,8 +95,10 @@ function dropUnknownRefs(e: SyncEntity, r: TransferRecord, known: Set<string>): 
 export async function compareWithPackage(p: TransferPackage): Promise<Comparison> {
   const db = await getDb();
   const from = [p.manifest.deviceId, p.manifest.branchId];
+  const me = await getSyncState();
+  if (me.deviceId === p.manifest.deviceId) throw transferError('own');
   const peer = await db.getFirstAsync<{ last_seq: number }>('SELECT last_seq FROM sync_peers WHERE device_id = ? AND branch_id = ?', from);
-  if (peer && p.manifest.seq < peer.last_seq) return { older: true, items: [] };
+  if (peer && p.manifest.seq < peer.last_seq) return { older: true, items: [], duplicateNumbers: [] };
 
   const local = new Map<string, TransferRecord>();
   const known = new Set<string>();
@@ -109,14 +124,19 @@ export async function compareWithPackage(p: TransferPackage): Promise<Comparison
     )
   );
 
-  const items: ImportItem[] = [];
-  const add = (table: string, uuid: string, incoming: TransferRecord | null) => {
+  const isMe = (x: { deviceId: string; branchId: string }) => x.deviceId === me.deviceId && x.branchId === me.branchId;
+  const acks = new Map(p.acks.filter(isMe).map((a): [string, Version] => [itemKey(a.table, a.uuid), { hash: a.hash, geo: a.geoHash }]));
+  const newer = newerBase(p.manifest.seen?.find(isMe) ?? null, await getPeerState(p.manifest.deviceId, p.manifest.branchId, me.branchId));
+
+  const items: ImportItem[] = [];  const add = (table: string, uuid: string, incoming: TransferRecord | null) => {
     const k = itemKey(table, uuid);
-    const old = base.get(k) ?? null;
+    const bases = [base.get(k) ?? null, acks.get(k) ?? null];
+    const [old, ack] = newer === 'ack' && bases[1] ? [bases[1], bases[1]] : newer === 'base' && bases[0] ? [bases[0], bases[0]] : [bases[0] ?? bases[1], bases[1] ?? bases[0]];
     const version: Version = incoming ? { hash: incoming.hash, geo: incoming.geoHash ?? null } : { hash: DELETED, geo: null };
-    const action = decide(mine.get(k) ?? null, old, version);
+    const one = decide(mine.get(k) ?? null, old, version);
+    const action = one === decide(mine.get(k) ?? null, ack, version) ? one : 'conflict';
     // Přenos bez poloh: dřív známý otisk poloh platí dál.
-    items.push({ table, uuid, action, incoming, local: local.get(k) ?? null, version: { hash: version.hash, geo: version.geo ?? (incoming ? old?.geo ?? null : null) } });
+    items.push({ table, uuid, action, incoming, local: local.get(k) ?? null, version: { hash: version.hash, geo: version.geo ?? (incoming ? base.get(k)?.geo ?? null : null) } });
   };
   const present = new Set<string>();
   for (const e of SYNC_ENTITIES) {
@@ -127,7 +147,17 @@ export async function compareWithPackage(p: TransferPackage): Promise<Comparison
   }
   const tables = new Set(SYNC_ENTITIES.map((e) => e.table));
   for (const d of p.deleted) if (tables.has(d.table) && !present.has(itemKey(d.table, d.uuid))) add(d.table, d.uuid, null);
-  return { older: false, items };
+  const issuedNumber = (r: TransferRecord) => (r.data.status !== 'draft' && r.data.is_deleted !== 1 ? String(r.data.number) : null);
+  const numbers = new Map<string, string>();
+  for (const [k, r] of local) {
+    const n = k.startsWith('invoices/') ? issuedNumber(r) : null;
+    if (n) numbers.set(n, r.uuid);
+  }
+  const duplicateNumbers = (p.records.invoices ?? []).filter((r) => {
+    const n = issuedNumber(r);
+    return n !== null && numbers.has(n) && numbers.get(n) !== r.uuid;
+  }).map((r) => String(r.data.number));
+  return { older: false, items, duplicateNumbers };
 }
 
 export interface ImportPlan {

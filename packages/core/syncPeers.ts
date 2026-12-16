@@ -1,0 +1,48 @@
+// Co si tohle zařízení pamatuje o druhé straně kvůli pořadí přenosů (viz
+// newerBase v transferMerge.ts). V sync_state, klíč "prenos|zařízení|větev".
+
+import { getDb } from './db';
+import type { Database } from './database';
+
+interface Stored {
+  myBranch: string; // po obnově zálohy se čísla balíčků rozejdou a údaje neplatí
+  exportSeq: number; // moje pořadí balíčku při posledním načtení od nich
+  full: number; // pořadí posledního načteného balíčku se všemi daty
+  seenAtFull: number; // co v něm potvrdili, že načetli ode mě
+}
+
+const keyOf = (deviceId: string, branchId: string) => `prenos|${deviceId}|${branchId}`;
+
+async function read(db: Pick<Database, 'getFirstAsync'>, key: string): Promise<Stored | null> {
+  const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM sync_state WHERE key = ?', [key]);
+  return row && (JSON.parse(row.value) as Stored);
+}
+
+export async function getPeerState(deviceId: string, branchId: string, myBranch: string): Promise<{ exportSeq: number; seenAtFull: number } | null> {
+  const s = await read(await getDb(), keyOf(deviceId, branchId));
+  return s && s.myBranch === myBranch && s.full > 0 ? s : null;
+}
+
+export async function savePeerState(
+  db: Database,
+  p: { deviceId: string; branchId: string; seq: number; full: boolean; myBranch: string; exportSeq: number; seen: number }
+): Promise<void> {
+  const key = keyOf(p.deviceId, p.branchId);
+  const old = await read(db, key);
+  const next: Stored = {
+    myBranch: p.myBranch,
+    exportSeq: p.exportSeq,
+    full: p.full ? p.seq : old?.full ?? 0,
+    seenAtFull: p.full ? p.seen : old?.myBranch === p.myBranch ? old.seenAtFull : -1,
+  };
+  await db.runAsync('INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)', [key, JSON.stringify(next)]);
+}
+
+// Do balíčku: co jsem od koho naposledy načetl.
+export async function seenPackages(): Promise<{ deviceId: string; branchId: string; any: number; full: number }[]> {
+  const db = await getDb();
+  const peers = await db.getAllAsync<{ deviceId: string; branchId: string; any: number }>('SELECT device_id as deviceId, branch_id as branchId, last_seq as "any" FROM sync_peers');
+  const out = [];
+  for (const x of peers) out.push({ ...x, full: (await read(db, keyOf(x.deviceId, x.branchId)))?.full ?? 0 });
+  return out;
+}

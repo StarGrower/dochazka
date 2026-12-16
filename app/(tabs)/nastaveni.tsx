@@ -48,8 +48,14 @@ export default function SettingsHubScreen() {
         <SettingsRow
           icon="laptopcomputer"
           title="Přenos do počítače"
-          description="Zašifrovaný soubor s docházkou a fakturami"
+          description="Poslat do počítače, načíst zpátky, kdo vystavuje faktury"
           onPress={() => router.push('/settings/prenos')}
+        />
+        <SettingsRow
+          icon="clock.arrow.circlepath"
+          title="Záznam změn"
+          description="Co se kdy upravilo a jaká byla předchozí hodnota"
+          onPress={() => router.push('/settings/zmeny')}
         />
         <SettingsRow
           icon="checkmark.seal"

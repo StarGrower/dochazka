@@ -97,6 +97,15 @@ export const newBackupPath = (db: string, name: string) => invoke<string>('backu
 export const restoreBackup = (db: string, backup: string) => invoke<void>('db_restore', { db, backup });
 export const removeProfile = (db: string) => invoke<void>('profile_remove', { db });
 export const pickPackage = () => invoke<string | null>('pick_package');
+export const pickSave = (name: string) => invoke<string | null>('pick_save', { name });
+export const pickFolder = () => invoke<string | null>('pick_folder');
+export const showFile = (path: string) => invoke<void>('file_show', { path });
+export async function writeFile(path: string, bytes: Uint8Array): Promise<void> {
+  if (import.meta.env.DEV && !isTauri()) return invoke('file_write', { path, bytes: toBase64(bytes) });
+  await tauriInvoke('file_write', bytes, { headers: { cesta: toBase64(new TextEncoder().encode(path)) } }).catch((e) => {
+    throw e instanceof Error ? e : new Error(String(e));
+  });
+}
 export const openedFiles = () => invoke<string[]>('opened_files');
 export const readFile = async (path: string) => new Uint8Array(await invoke<ArrayBuffer>('file_read', { path }));
 export const getSecret = () => invoke<string | null>('secret_get');

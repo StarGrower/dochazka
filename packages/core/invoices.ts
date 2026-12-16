@@ -39,6 +39,7 @@ import {
   summarizeWorkLog,
   type WorkSource,
 } from './invoiceCalc';
+import { requireIssuer } from './issuer';
 import { deleteInvoiceBatch, effectiveOrders, getOrder, getOrderDetail, kmRates, listClients, listPeople, pendingCarries } from './orders';
 import { dayNoteText } from './orderStats';
 import { tripKm } from './tripPlan';
@@ -404,6 +405,7 @@ export async function prepareIssue(inv: Invoice): Promise<{ invoice: Invoice; re
 // když se fakturuje méně hodin, než je odpracováno).
 export async function issueInvoice(inv: Invoice, remainderMode: RemainderMode | null = null): Promise<Invoice> {
   if (inv.status !== 'draft') return inv;
+  await requireIssuer();
   const { invoice: ready, remainder } = await prepareIssue(inv);
   if (!isValidInvoiceNumber(ready.number)) throw new Error('Číslo faktury smí mít jen číslice, nejvýš 10.');
   if (await invoiceNumberTaken(ready.number, ready.id)) throw new Error(`Faktura č. ${ready.number} už byla vystavená (čísla se znovu nepoužívají).`);
@@ -500,6 +502,7 @@ export async function versionsWithoutPdf(): Promise<number[]> {
 // Začátek opravy: dodavatel podle současného Nastavení (oprava bývá právě
 // kvůli chybějícímu účtu nebo adrese); číslo a výpis prací zůstávají.
 export async function startCorrection(inv: Invoice): Promise<Invoice> {
+  await requireIssuer();
   return { ...inv, supplier: supplierFromSettings(await getSettings()) };
 }
 
@@ -513,6 +516,7 @@ export async function correctionRemainder(inv: Invoice): Promise<{ remainder: Om
 }
 
 export async function correctInvoice(inv: Invoice, remainderMode: RemainderMode | null = null): Promise<Invoice> {
+  await requireIssuer();
   const before = inv.id !== null ? await getInvoice(inv.id) : null;
   if (!before || before.id === null) throw new Error('Faktura nenalezena.');
   if (before.status === 'draft') throw new Error('Koncept se neopravuje, jen upravuje.');

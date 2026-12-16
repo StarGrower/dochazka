@@ -12,8 +12,9 @@ import { listChanges, setDeviceKind } from '../packages/core/changeLog';
 import { dayDraft, hoursBetween, isDayChanged, saveDay } from '../packages/core/dayEdit';
 import * as db from '../packages/core/db';
 import * as invoices from '../packages/core/invoices';
+import { getIssuer, issuerAfterRollback, takeOverIssuing } from '../packages/core/issuer';
 import * as orders from '../packages/core/orders';
-import { buildPackage, collectRecords, type ExportOptions } from '../packages/core/transferData';
+import { buildPackage, collectRecords, confirmHandOver, type ExportOptions } from '../packages/core/transferData';
 import { packToZip, unpackZip, type TransferPackage } from '../packages/core/transferFormat';
 import { adoptPerson, applyImport, isPristine, lastImport, personUuid, type ConflictChoice } from '../packages/core/transferImport';
 import { compareWithPackage, planImport } from '../packages/core/transferMerge';
@@ -118,7 +119,7 @@ async function main() {
       for (const t of ['places', 'trips', 'orders', 'clients', 'day_work_records', 'invoices']) await (await sql()).runAsync('INSERT INTO sqlite_sequence (name, seq) VALUES (?, 1000)', [t]);
       const p = unpackZip(decryptTransfer(file, 'Příliš žluťoučký kůň'), db.SCHEMA_VERSION);
       await adoptPerson(p.manifest.person.uuid);
-      const preview = buildPreview(await compareWithPackage(p), p);
+      const preview = buildPreview(await compareWithPackage(p), p, await getIssuer());
       assert.deepEqual([preview.newDays, preview.changed, preview.deleted, preview.conflicts.length], [3, 0, 0, 0]);
       await applyImport(p, {}, 'zaloha.db');
       assert.deepEqual(await state(), phone);
@@ -160,7 +161,7 @@ async function main() {
       await db.deleteDayRecord((await db.getDayRecords('2026-11-03'))[0].id);
       await work('2026-11-04', 5);
       const p = await fromPhone();
-      const preview = buildPreview(await compareWithPackage(p), p);
+      const preview = buildPreview(await compareWithPackage(p), p, await getIssuer());
       assert.deepEqual([preview.newDays, preview.changed, preview.deleted, preview.conflicts.length], [1, 1, 1, 0]);
       const note = preview.changes.find((c) => c.kind === 'Poznámka ke dni')!;
       assert.deepEqual([note.mine!.headline, note.theirs!.headline], ['Pršelo', 'Pršelo celý den']);
@@ -189,7 +190,7 @@ async function main() {
       await work('2026-11-05', 4);
       const p = await fromPhone();
       const before = await state();
-      const preview = buildPreview(await compareWithPackage(p), p);
+      const preview = buildPreview(await compareWithPackage(p), p, await getIssuer());
       assert.deepEqual([preview.conflicts.length, preview.conflicts[0].mine!.headline, preview.conflicts[0].theirs!.headline], [1, 'Z počítače', 'Z telefonu']);
       await assert.rejects(applyImport(p, {}, null), /není vybraná verze/);
       assert.deepEqual(await state(), before);
@@ -217,7 +218,7 @@ async function main() {
       const rec = (await db.getDayRecords('2026-11-05'))[0];
       await db.updateDayRecord(rec.id, { quantity: 4.5, unit: 'hour', rateKc: 400 });
       const p = await fromPhone();
-      const preview = buildPreview(await compareWithPackage(p), p);
+      const preview = buildPreview(await compareWithPackage(p), p, await getIssuer());
       assert.deepEqual([preview.conflicts.length, preview.conflicts[0].mine], [1, null]);
       await load(p, 'theirs');
       assert.equal((await db.getDayRecords('2026-11-05'))[0].quantity, 4.5);
@@ -380,7 +381,170 @@ async function main() {
       const billed = await open('2026-11-02');
       assert.ok(billed.records[0].original!.invoiceBatchId);
       await assert.rejects(saveDay('2026-11-02', { ...billed, records: [{ ...billed.records[0], quantity: 1 }] }, billed.note, context), /Vyfakturovaný/);
-    }],  ];
+    }],
+    ['tam a zpátky: úprava na počítači přijde do telefonu a zpět už je to 0 změn', async () => {
+      const PC = 'pocitacB';
+      const send = async (from: string, to: string, o: ExportOptions = ALL) => {
+        await on(from);
+        const p = plain(await buildPackage(o));
+        await on(to);
+        return p;
+      };
+      const same = async (a: string, b: string) => {
+        await on(a);
+        const x = await state();
+        await on(b);
+        assert.deepEqual(await state(), x);
+      };
+      // první přenos bez poloh: zpátky je nesmí smazat
+      await load(await send('telefon', PC, { ...ALL, noLocations: true }));
+      await setDeviceKind('pocitac');
+      await db.setDayNote('2026-11-02', 'Doplněno na počítači');
+      const visitId = (await db.getVisitsForDay('2026-11-02'))[0].id;
+      const [v] = await db.getVisitsForDay('2026-11-02');
+      await db.updateVisitTimes(visitId, v.startAt, new Date(Date.parse(v.endAt!) + 600_000).toISOString());
+      await on('telefon');
+      const places = await all('SELECT uuid, latitude, longitude, coords_hidden FROM places ORDER BY uuid');
+      const trips = await all('SELECT uuid, from_latitude, to_longitude FROM trips ORDER BY uuid');
+      const points = await count('route_points');
+      const back = await send(PC, 'telefon');
+      const plan = await planImport(back);
+      assert.deepEqual(plan.changes.map((c) => `${c.table} ${c.action}`).sort(), ['day_notes take', 'visits take']);
+      await load(back);
+      assert.equal(await db.getDayNote('2026-11-02'), 'Doplněno na počítači');
+      assert.ok((await listChanges({ day: '2026-11-02', limit: 5 })).some((c) => c.who === 'počítač'));
+      assert.deepEqual(await all('SELECT uuid, latitude, longitude, coords_hidden FROM places ORDER BY uuid'), places);
+      assert.deepEqual(await all('SELECT uuid, from_latitude, to_longitude FROM trips ORDER BY uuid'), trips);
+      assert.equal(await count('route_points'), points);
+      const again = await send('telefon', PC, { ...ALL, noLocations: true });
+      assert.deepEqual((await planImport(again)).changes, []);
+      await load(again);
+      await load(await send('telefon', PC));
+      await same('telefon', PC);
+
+      // počítač pošle dvakrát po sobě, telefon mezitím nic
+      await db.setDayNote('2026-11-02', 'druhá');
+      await load(await send(PC, 'telefon'));
+      await on(PC);
+      await db.setDayNote('2026-11-02', 'třetí');
+      let p = await send(PC, 'telefon');
+      assert.deepEqual((await planImport(p)).counts.conflict, 0);
+      await load(p);
+      assert.equal(await db.getDayNote('2026-11-02'), 'třetí');
+      // telefon vrátí starší znění: je to jeho úprava, ne starý stav
+      await db.setDayNote('2026-11-02', 'druhá');
+      await load(await send('telefon', PC));
+      assert.equal(await db.getDayNote('2026-11-02'), 'druhá');
+
+      // telefon vrátí text, který už kdysi poslal, a počítač ho mezitím
+      // změní jinak: rozdíl, ne tichý přepis
+      await db.setDayNote('2026-11-02', 'čtvrtá');
+      await load(await send(PC, 'telefon'));
+      await db.setDayNote('2026-11-02', 'druhá');
+      await on(PC);
+      await db.setDayNote('2026-11-02', 'pátá');
+      p = await send(PC, 'telefon');
+      assert.equal((await planImport(p)).counts.conflict, 1);
+      await load(p, 'theirs');
+      assert.deepEqual((await planImport(await send('telefon', PC))).changes, []);
+
+      // vlastní balíček
+      await on('telefon');
+      const own = plain(await buildPackage(ALL));
+      await assert.rejects(planImport(own), /vznikl na tomhle zařízení/);
+    }],
+    ['náhodné úpravy na obou stranách, 40 kol: nic se neztratí ani nepřepíše potichu', async () => {
+      let seed = 4242;
+      const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+      const names = ['telefon', 'pocitacB'];
+      const transfer = async (from: string, to: string) => {
+        await on(from);
+        const p = plain(await buildPackage(ALL));
+        await on(to);
+        const { counts } = await planImport(p);
+        assert.equal(counts.conflict, 0);
+        await load(p);
+        assert.deepEqual((await planImport(p)).changes, []);
+      };
+      for (let round = 0; round < 40; round++) {
+        for (const [i, name] of names.entries()) {
+          await on(name);
+          // každá strana upravuje své dny, takže žádný rozdíl vzniknout nesmí
+          const day = `2026-0${7 + i}-${String(1 + rnd(9)).padStart(2, '0')}`;
+          const [first] = await db.getDayRecords(day);
+          const kind = rnd(4);
+          const [{ id: cat }] = await db.listCategories();
+          if (kind === 0 && first) await db.deleteDayRecord(first.id);
+          else if (kind === 1 && first) await db.updateDayRecord(first.id, { quantity: 1 + rnd(3), unit: 'hour', rateKc: 400 });
+          else if (kind === 2) await db.setDayNote(day, `poznámka ${rnd(3)}`);
+          else await db.addDayRecord({ date: day, categoryId: cat, quantity: 1 + rnd(9), unit: 'hour', rateKc: 400, surchargePct: 0, source: 'manual', placeId: null });
+        }
+        // směr a pořadí přenosů náhodně, někdy žádný
+        const way = rnd(4);
+        if (way === 1 || way === 3) await transfer(names[0], names[1]);
+        if (way === 2 || way === 3) await transfer(names[1], names[0]);
+      }
+      await transfer(names[0], names[1]);
+      await transfer(names[1], names[0]);
+      const x = await state();
+      await on(names[1]);
+      assert.deepEqual(await state(), x);
+    }],
+    ['vystavování faktur: jen jedno zařízení, čísla pokračují, předání tam i zpátky', async () => {
+      const PC = 'pocitacB';
+      const client2 = { name: 'Beta s.r.o.', address: '', ico: '', dic: '' };
+      const issue = async () => invoices.issueInvoice({ ...(await invoices.newInvoice(null)), issueDate: '2026-12-10', client: client2, items: [{ name: 'Práce', description: '', quantity: 1, unit: 'ks', unitPriceKc: 100 }] as never });
+      const send = async (from: string, to: string, handOver: boolean) => {
+        await on(from);
+        const p = plain(await buildPackage({ ...ALL, handOver }));
+        if (handOver) await confirmHandOver(p);
+        await on(to);
+        return p;
+      };
+      await on(PC);
+      await assert.rejects(issue(), /druhé zařízení/);
+      await on('telefon');
+      const a = await issue();
+      let p = await send('telefon', PC, true);
+      await on('telefon');
+      assert.equal((await getIssuer()).role, 'offered');
+      await assert.rejects(issue(), /druhé zařízení/);
+      await assert.rejects(invoices.startCorrection(a), /druhé zařízení/);
+      await on(PC);
+      assert.equal(buildPreview(await compareWithPackage(p), p, await getIssuer()).issuer, 'me');
+      await load(p);
+      const b = await issue();
+      assert.equal(Number(b.number), Number(a.number) + 1);
+      p = await send(PC, 'telefon', false);
+      await load(p);
+      assert.equal((await getIssuer()).role, 'other');
+      assert.ok((await invoices.listInvoices()).some((i) => i.number === b.number));
+      // zpátky na telefon
+      p = await send(PC, 'telefon', true);
+      await load(p);
+      const c = await issue();
+      assert.equal(Number(c.number), Number(a.number) + 2);
+      await load(await send('telefon', PC, false));
+      assert.equal((await getIssuer()).role, 'other');
+      // ruční převzetí na počítači; starší zpráva z telefonu ho nezruší,
+      // telefon po načtení vystavovat přestane
+      const before = await send('telefon', PC, false);
+      await takeOverIssuing();
+      await load(before);
+      assert.equal((await getIssuer()).role, 'me');
+      const d = await issue();
+      await on('telefon');
+      const clash = await issue(); // telefon o převzetí ještě neví
+      assert.equal(clash.number, d.number);
+      p = await send(PC, 'telefon', false);
+      const preview = buildPreview(await compareWithPackage(p), p, await getIssuer());
+      assert.deepEqual([preview.duplicateNumbers, preview.issuer], [[d.number], 'other']);
+      await load(p);
+      await assert.rejects(issue(), /druhé zařízení/);
+      assert.deepEqual(issuerAfterRollback({ role: 'other', term: 3 }, { role: 'me', term: 1 }), { role: 'other', term: 3 });
+      assert.deepEqual(issuerAfterRollback({ role: 'me', term: 3 }, { role: 'other', term: 0 }), { role: 'other', term: 0 });
+    }],
+  ];
 
   let failed = 0;
   for (const [name, fn] of tests) {

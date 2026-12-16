@@ -3,8 +3,9 @@
 
 mod store;
 
-use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::HashSet, fs, os::windows::process::CommandExt, path::{Path, PathBuf}, sync::Mutex};
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::{Map, Value};
 use tauri::{DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -19,6 +20,8 @@ const PACKAGE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 struct Files {
     allowed: Mutex<HashSet<PathBuf>>,
     opened: Mutex<Vec<PathBuf>>,
+    // Kam smí okno zapisovat: soubory a složky, které člověk vybral.
+    writable: Mutex<HashSet<PathBuf>>,
 }
 
 impl Files {
@@ -26,6 +29,17 @@ impl Files {
         let name = path.to_string_lossy().into_owned();
         self.allowed.lock().map_err(text)?.insert(path);
         Ok(name)
+    }
+
+    fn allow_writing(&self, path: PathBuf) -> Res<String> {
+        let name = path.to_string_lossy().into_owned();
+        self.writable.lock().map_err(text)?.insert(path);
+        Ok(name)
+    }
+
+    fn may_write(&self, path: &Path) -> Res<bool> {
+        let writable = self.writable.lock().map_err(text)?;
+        Ok(writable.contains(path) || path.parent().is_some_and(|dir| writable.contains(dir)))
     }
 
     fn take_opened(&self) -> Res<Vec<String>> {
@@ -102,6 +116,65 @@ fn pick_package(app: tauri::AppHandle, files: State<Files>) -> Res<Option<String
         Some(p) => files.allow(p.into_path().map_err(text)?).map(Some),
         None => Ok(None),
     }
+}
+
+// Kam uložit nový soubor; přepsání už existujícího potvrzuje okno Windows.
+#[tauri::command(async)]
+fn pick_save(app: tauri::AppHandle, files: State<Files>, name: &str) -> Res<Option<String>> {
+    let extension = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("*");
+    let label = match extension {
+        "dprenos" => "Přenos z Docházky",
+        "pdf" => "PDF",
+        "xlsx" => "Excel",
+        "zip" => "ZIP",
+        _ => "Soubor",
+    };
+    match app.dialog().file().set_title("Uložit").set_file_name(name).add_filter(label, &[extension]).blocking_save_file() {
+        Some(p) => files.allow_writing(p.into_path().map_err(text)?).map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command(async)]
+fn pick_folder(app: tauri::AppHandle, files: State<Files>) -> Res<Option<String>> {
+    match app.dialog().file().set_title("Vyber složku").blocking_pick_folder() {
+        Some(p) => files.allow_writing(p.into_path().map_err(text)?).map(Some),
+        None => Ok(None),
+    }
+}
+
+// Obsah jde v těle požadavku, cesta v hlavičce (base64, hlavička neumí češtinu).
+#[tauri::command(async)]
+fn file_write(files: State<Files>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("Chybí obsah souboru.".into()) };
+    let encoded = request.headers().get("cesta").and_then(|v| v.to_str().ok()).ok_or("Chybí cesta.")?;
+    let path = PathBuf::from(String::from_utf8(BASE64.decode(encoded).map_err(text)?).map_err(text)?);
+    write_chosen(&files, &path, bytes)
+}
+
+// Nejdřív vedle a pak přejmenovat: nedopsaný soubor nikdy nevypadá jako hotový.
+fn write_chosen(files: &Files, path: &Path, bytes: &[u8]) -> Res<()> {
+    if !files.may_write(path)? {
+        return Err("Sem appka zapisovat nesmí.".into());
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(".cast");
+    let part = PathBuf::from(part);
+    fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("Soubor se nepodařilo uložit. Není otevřený v jiném programu? ({e})")
+    })
+}
+
+// Ukáže uložený soubor v Průzkumníku.
+#[tauri::command(async)]
+fn file_show(files: State<Files>, path: &str) -> Res<()> {
+    let path = PathBuf::from(path);
+    if !files.may_write(&path)? || !path.exists() {
+        return Err("Soubor už tam není.".into());
+    }
+    std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn().map_err(text)?;
+    Ok(())
 }
 
 // Soubory z dvojkliku v Průzkumníku a z přetažení do okna.
@@ -191,7 +264,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, opened_files, file_read, secret_get, secret_set
+            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, pick_save, pick_folder, file_write, file_show, opened_files, file_read, secret_get, secret_set
         ])
         .run(tauri::generate_context!())
         .expect("Docházku se nepodařilo spustit");
@@ -208,5 +281,22 @@ mod tests {
         assert_eq!(files.take_opened().unwrap(), ["a/1.DPRENOS", "a/zaloha.dochazka", "a/foto.jpg"]);
         assert_eq!(*files.allowed.lock().unwrap(), HashSet::from([PathBuf::from("a/1.DPRENOS")]));
         assert!(files.take_opened().unwrap().is_empty());
+    }
+
+    #[test]
+    fn okno_zapisuje_jen_kam_clovek_vybral() {
+        let dir = std::env::temp_dir().join(format!("dochazka-test-zapis-{}", std::process::id()));
+        fs::create_dir_all(dir.join("jinam")).unwrap();
+        let files = Files::default();
+        let target = dir.join("Žluťoučký kůň.pdf");
+        assert!(write_chosen(&files, &target, b"x").is_err());
+        files.allow_writing(dir.clone()).unwrap();
+        write_chosen(&files, &target, b"a").unwrap();
+        write_chosen(&files, &target, b"bc").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"bc");
+        assert!(write_chosen(&files, &dir.join("jinam").join("y.pdf"), b"x").is_err());
+        assert!(write_chosen(&files, &dir.join("jinam").join("..").join("..").join("y.pdf"), b"x").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2); // žádný zbytek .cast
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

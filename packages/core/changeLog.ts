@@ -95,6 +95,16 @@ export async function listChanges(options: { day?: string; limit: number; offset
   return rows.map(toEntry);
 }
 
+// Úpravy udělané na tomhle zařízení od daného okamžiku (o ty se přijde při
+// vrácení načtení).
+export async function countOwnChanges(since: string): Promise<number> {
+  const row = await (await getDb()).getFirstAsync<{ c: number }>(
+    "SELECT COUNT(*) as c FROM change_log WHERE at > ? AND device = COALESCE((SELECT value FROM sync_state WHERE key = 'device_kind'), 'telefon')",
+    [since]
+  );
+  return row?.c ?? 0;
+}
+
 // Jak se zařízení v záznamu podepisuje (počítač při každém otevření).
 export async function setDeviceKind(kind: 'telefon' | 'pocitac'): Promise<void> {
   await (await getDb()).runAsync("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('device_kind', ?)", [kind]);

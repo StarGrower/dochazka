@@ -35,6 +35,7 @@ import {
   parseRecoveryKey,
 } from './backupKey';
 import { toIsoDate } from './format';
+import { getIssuer, issuerAfterRollback, saveIssuer } from './issuer';
 import { NEW_SYNC_BRANCH_SQL } from './syncSchema';
 import { FONT_SCALE_STORAGE_KEY } from '@/theme';
 
@@ -264,21 +265,31 @@ export async function performRestore(preview: RestorePreview): Promise<void> {
     const dbPath = await getDatabasePath();
     await snapshotDatabaseTo(`${dbPath.substring(0, dbPath.lastIndexOf('/'))}/dochazka-pred-obnovou-${Date.now()}.db`);
   }
+  await replaceDatabaseWith(preview.tempDbPath);
+}
+
+// Vymění databázi za jiný soubor (ten se smaže) a appku znovu načte. Zálohu
+// současného stavu dělá volající.
+export async function replaceDatabaseWith(source: string): Promise<void> {
+  const issuer = await getIssuer();
   // Obnovená data se rozejdou s tím, co už je v počítači -> nová větev
   // (přenos pak rozdíly ukáže, starý stav nic tiše nepřepíše). Záloha ze
   // starší verze tabulku nemá, identitu dostane při migraci.
-  const cut = preview.tempDbPath.lastIndexOf('/');
-  const restored = await SQLite.openDatabaseAsync(preview.tempDbPath.slice(cut + 1), undefined, preview.tempDbPath.slice(0, cut));
+  const cut = source.lastIndexOf('/');
+  const restored = (await SQLite.openDatabaseAsync(source.slice(cut + 1), undefined, source.slice(0, cut))) as unknown as Database;
   try {
     const has = await restored.getFirstAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'");
-    if (has) await restored.execAsync(NEW_SYNC_BRANCH_SQL);
+    if (has) {
+      await restored.execAsync(NEW_SYNC_BRANCH_SQL);
+      await saveIssuer(issuerAfterRollback(issuer, await getIssuer(restored)), restored);
+    }
   } finally {
     await restored.closeAsync();
   }
   const dbPath = await getDatabasePath();
   await closeDatabaseForRestore();
-  await DochazkaNative.replaceDatabaseFile(preview.tempDbPath, dbPath);
-  DochazkaNative.deleteLocalFile(preview.tempDbPath);
+  await DochazkaNative.replaceDatabaseFile(source, dbPath);
+  DochazkaNative.deleteLocalFile(source);
   try {
     Storage.setItemSync(FONT_SCALE_STORAGE_KEY, 'normal'); // dorovná se z nastavení při startu
   } catch {

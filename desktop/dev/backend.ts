@@ -76,6 +76,17 @@ export function devBackend(): Plugin {
       fs.rmSync(list);
       return files;
     },
+    // Ukládá se do složky "ulozeno" ve složce s daty.
+    pick_save({ name }) {
+      fs.mkdirSync(`${root}/ulozeno`, { recursive: true });
+      return `${root}/ulozeno/${String(name)}`;
+    },
+    pick_folder() {
+      fs.mkdirSync(`${root}/ulozeno`, { recursive: true });
+      return `${root}/ulozeno`;
+    },
+    file_write: ({ path: file, bytes }) => fs.writeFileSync(file, Buffer.from(String(bytes), 'base64')),
+    file_show: () => null,
     // Místo okna pro výběr souboru: balicek.txt ve složce s daty, jedna
     // cesta na řádek, každé kliknutí vezme další.
     pick_package() {

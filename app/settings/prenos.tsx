@@ -1,11 +1,12 @@
 // Nastavení -> Přenos do počítače: export do zašifrovaného souboru .dprenos
 // (vše / období / jedna zakázka, volitelně bez přesných poloh) a heslo pro
-// přenos. Načtení z počítače se zapne s etapou C.
+// přenos, načtení zpátky z počítače (nacteni.tsx), jeho vrácení a volba, kdo
+// vystavuje faktury.
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import type { File } from 'expo-file-system';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 
 import BottomSheetModal from '@/components/BottomSheetModal';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
@@ -13,10 +14,13 @@ import SafeScreen from '@/components/SafeScreen';
 import ScreenHeader from '@/components/ScreenHeader';
 import SegmentedControl from '@/components/SegmentedControl';
 import ToggleRow from '@/components/ToggleRow';
+import { countOwnChanges } from '@/lib/changeLog';
 import { todayIso } from '@/lib/format';
 import { czDate, parseCzDate } from '@/lib/invoiceCalc';
+import { getIssuer, takeOverIssuing, type IssuerRole } from '@/lib/issuer';
+import { suggestInvoiceNumber } from '@/lib/invoices';
 import { listOrders } from '@/lib/orders';
-import { exportTransfer, getLastExport, getNoLocations, setNoLocations, shareTransfer, type ExportRecord } from '@/lib/transfer';
+import { exportTransfer, getLastExport, getNoLocations, markIssuerAsked, setNoLocations, shareTransfer, undoableImport, undoTransfer, wasIssuerAsked, type ExportRecord } from '@/lib/transfer';
 import type { ExportScope } from '@/lib/transferData';
 import { MIN_PASSWORD_LENGTH, normalizePassword } from '@/lib/transferFormat';
 import type { Order } from '@/lib/types';
@@ -49,12 +53,17 @@ export default function PrenosScreen() {
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [visible, setVisible] = useState(false);
+  const [issuer, setIssuer] = useState<IssuerRole>('me');
+  const [undoable, setUndoable] = useState<{ importedAt: string; path: string } | null>(null);
+  const handOver = useRef(false); // předat vystavování v právě vytvářeném souboru
 
   const load = useCallback(async () => {
     setHasPassword(DochazkaNative.hasTransferPassword());
     setOrders(await listOrders());
     setNoLocationsState(await getNoLocations());
     setLast(await getLastExport());
+    setIssuer((await getIssuer()).role);
+    setUndoable(await undoableImport());
   }, []);
 
   useFocusEffect(
@@ -91,13 +100,15 @@ export default function PrenosScreen() {
     try {
       // Ať se stihne překreslit (balení delších dat na chvíli zabere celé vlákno).
       await new Promise((r) => setTimeout(r, 50));
-      const done = await exportTransfer({ scope: chosen, noLocations });
+      const done = await exportTransfer({ scope: handOver.current ? { kind: 'all' } : chosen, noLocations, handOver: handOver.current });
+      setIssuer((await getIssuer()).role);
       setResult(done);
       setLast(done.record);
       await share(done.file);
     } catch (err) {
       Alert.alert('Export se nepovedl', err instanceof Error ? err.message : String(err));
     } finally {
+      handOver.current = false;
       setBusy(false);
     }
   };
@@ -109,14 +120,98 @@ export default function PrenosScreen() {
     setPasswordFor({ exportAfter });
   };
 
-  const handleExport = () => {
+  const handleExport = async () => {
     const chosen = scope();
     if (typeof chosen === 'string') {
       Alert.alert('Rozsah přenosu', chosen);
       return;
     }
-    if (hasPassword) runExport();
-    else openPassword(true);
+    const go = () => (hasPassword ? runExport() : openPassword(true));
+    if (kind !== 'all' || issuer !== 'me' || (await wasIssuerAsked())) {
+      go();
+      return;
+    }
+    const answer = (toComputer: boolean) => async () => {
+      handOver.current = toComputer;
+      await markIssuerAsked();
+      go();
+    };
+    Alert.alert(
+      'Kdo bude dál vystavovat faktury?',
+      'Vystavovat může vždy jen jedno zařízení, aby dvě faktury neměly stejné číslo. Druhé píše koncepty. Počítač začne, až soubor načte. Změnit to jde dole na téhle obrazovce.',
+      [
+        { text: 'Počítač', onPress: answer(true) },
+        { text: 'Zatím telefon', onPress: answer(false) },
+        { text: 'Zrušit', style: 'cancel' },
+      ]
+    );
+  };
+
+  // Předání počítači jde jen v souboru se všemi daty, ať počítač zná všechna čísla.
+  const askHandOver = () =>
+    Alert.alert(
+      'Předat vystavování faktur počítači?',
+      'Vytvoří se soubor se všemi daty. Telefon přestane faktury vystavovat hned, počítač začne, až soubor načte. Koncepty půjdou psát v telefonu dál.',
+      [
+        { text: 'Zrušit', style: 'cancel' },
+        {
+          text: 'Předat a vytvořit soubor',
+          onPress: () => {
+            handOver.current = true;
+            if (hasPassword) runExport();
+            else openPassword(true);
+          },
+        },
+      ]
+    );
+
+  const askTakeOver = async () => {
+    const next = await suggestInvoiceNumber(todayIso());
+    Alert.alert(
+      'Vystavovat faktury v telefonu?',
+      `Použij jen když počítač nefunguje, nebo předání ještě nenačetl. Další faktura by měla číslo ${next}. Jestli počítač vystavil novější, kterou telefon nezná, měly by dvě faktury stejné číslo.\n\nBěžně roli předává počítač: Poslat do telefonu → Předat vystavování faktur.`,
+      [
+        { text: 'Zrušit', style: 'cancel' },
+        {
+          text: 'Převzít',
+          style: 'destructive',
+          onPress: async () => {
+            await takeOverIssuing();
+            await load();
+          },
+        },
+      ]
+    );
+  };
+
+  const askUndo = async () => {
+    if (!undoable) return;
+    const lost = await countOwnChanges(undoable.importedAt);
+    Alert.alert(
+      'Vrátit poslední načtení?',
+      `Data se vrátí do stavu před načtením ${formatWhen(undoable.importedAt)}. Ztratí se i pobyty, jízdy a zápisy od té doby${lost > 0 ? ` (tvých úprav: ${lost})` : ''}. Appka se pak znovu načte.`,
+      [
+        { text: 'Nechat', style: 'cancel' },
+        {
+          text: 'Vrátit načtení',
+          style: 'destructive',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              await undoTransfer(undoable.path);
+            } catch (err) {
+              setBusy(false);
+              Alert.alert('Vrácení se nepovedlo', err instanceof Error ? err.message : String(err));
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const closePassword = () => {
+    handOver.current = false;
+    setPasswordFor(null);
   };
 
   const suggest = () => {
@@ -237,15 +332,35 @@ export default function PrenosScreen() {
         </TouchableOpacity>
 
         <Text style={styles.sectionHeader}>NAČÍST Z POČÍTAČE</Text>
-        <Text style={styles.hint}>Připravujeme - zapne se, až bude počítačová appka umět data poslat zpátky.</Text>
+        <Text style={styles.hint}>Úpravy z počítače se sloučí s tím, co je v telefonu. Nejdřív uvidíš, co se změní.</Text>
+        <TouchableOpacity style={styles.secondary} onPress={() => router.push('/settings/nacteni')} disabled={busy}>
+          <Text style={styles.secondaryText}>Vybrat soubor z počítače</Text>
+        </TouchableOpacity>
+        {undoable && (
+          <TouchableOpacity style={[styles.secondary, styles.gap]} onPress={askUndo} disabled={busy}>
+            <Text style={styles.secondaryText}>Vrátit načtení z {formatWhen(undoable.importedAt)}</Text>
+          </TouchableOpacity>
+        )}
+
+        <Text style={styles.sectionHeader}>FAKTURY VYSTAVUJE</Text>
+        <Text style={styles.hint}>
+          {issuer === 'me'
+            ? 'Telefon. Vystavuje vždy jen jedno zařízení, aby dvě faktury neměly stejné číslo.'
+            : issuer === 'offered'
+              ? 'Předáno počítači, ale ještě to nepotvrdil. Načti v něm poslední soubor se všemi daty.'
+              : 'Počítač. V telefonu jde psát koncepty, zpátky přijdou vystavené.'}
+        </Text>
+        <TouchableOpacity style={styles.secondary} onPress={issuer === 'me' ? askHandOver : askTakeOver} disabled={busy}>
+          <Text style={styles.secondaryText}>{issuer === 'me' ? 'Předat počítači' : 'Vystavovat zase v telefonu'}</Text>
+        </TouchableOpacity>
       </ScrollView>
 
       <BottomSheetModal
         visible={passwordFor !== null}
-        onClose={() => setPasswordFor(null)}
+        onClose={closePassword}
         footer={
           <View style={styles.footerRow}>
-            <TouchableOpacity style={styles.footerCancel} onPress={() => setPasswordFor(null)}>
+            <TouchableOpacity style={styles.footerCancel} onPress={closePassword}>
               <Text style={styles.footerCancelText}>Zrušit</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.footerCta, !canSave && styles.disabled]} onPress={savePassword} disabled={!canSave}>
@@ -302,6 +417,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40 },
   flex: { flex: 1 },
+  gap: { marginTop: 8 },
   hint: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(13), lineHeight: fs(18), marginBottom: 10 },
   error: { color: colors.danger, fontFamily: fonts.body, fontSize: fs(13), marginBottom: 8 },
   sectionHeader: { color: colors.textMuted, fontFamily: fonts.headingBold, fontSize: fs(12), letterSpacing: 1, marginTop: 20, marginBottom: 8 },

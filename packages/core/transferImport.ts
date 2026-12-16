@@ -1,6 +1,5 @@
 // Zápis balíčku (.dprenos) do databáze. Co se má stát, rozhoduje
-// transferMerge.ts; tady se to provede. Zatím jen na počítači, telefon ho
-// použije v etapě C.
+// transferMerge.ts; tady se to provede. Stejně v telefonu i na počítači.
 //
 // NETRIVIÁLNÍ ROZHODNUTÍ
 // - Všechno v jedné transakci: projde celé, nebo nic.
@@ -10,8 +9,10 @@
 //   kruhu (přejezd <-> položka práce), pořadím vkládání by to nešlo.
 // - Zálohu dělá volající před voláním a předá jen její cestu.
 
-import { getDb } from './db';
+import { getDb, getSyncState } from './db';
 import type { BindValue, Database } from './database';
+import { getIssuer, issuerAfterImport, saveIssuer } from './issuer';
+import { savePeerState } from './syncPeers';
 import { SHARED_SETTINGS, SYNC_ENTITIES, type SyncEntity } from './syncSchema';
 import { mapInvoiceJson, NO_ORDER } from './transferData';
 import { compareWithPackage, DELETED, itemKey, summarize, type ImportItem, type ImportPlan } from './transferMerge';
@@ -144,8 +145,9 @@ class Writer {
     if (e.table === 'invoices') cols.set('carry_json', mapInvoiceJson(r.data.carry_json, this.ref));
     if (e.table === 'photos') {
       const image = this.p.files[`fotky/${r.uuid}.jpg`];
-      if (image) cols.set('data', toBase64(image));
-      else if (isNew) throw transferError('corrupt');
+      // Obrázek se nikdy nemění; ten z balíčku může být bez údajů o místě.
+      if (isNew && !image) throw transferError('corrupt');
+      if (isNew) cols.set('data', toBase64(image));
     }
 
     const id = this.ids.get(e.table)!.get(r.uuid) as number;
@@ -255,7 +257,11 @@ export async function applyImport(p: TransferPackage, choices: Record<string, Co
   const { deviceId, branchId, packageId, seq, person } = p.manifest;
   const deletedAt = new Map(p.deleted.map((d) => [itemKey(d.table, d.uuid), d.deletedAt]));
   const now = new Date().toISOString();
-
+  const full = p.manifest.scope.kind === 'all';
+  const me = await getSyncState();
+  const seen = p.manifest.seen?.find((s) => s.deviceId === me.deviceId && s.branchId === me.branchId)?.any ?? 0;
+  const issuerNow = await getIssuer();
+  const issuer = issuerAfterImport(issuerNow, p.manifest.issuer ?? { who: 'sender', term: 0 }, full);
   await (await getDb()).withExclusiveTransactionAsync(async (txn) => {
     await txn.runAsync("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('triggers_off', '1')");
     const w = new Writer(txn, p);
@@ -277,6 +283,8 @@ export async function applyImport(p: TransferPackage, choices: Record<string, Co
     const based = comparison.items.filter((i) => i.version.hash !== DELETED || i.action !== 'same' || i.local !== null);
     await insertMany(txn, 'sync_base', ['device_id', 'branch_id', 'table_name', 'uuid', 'hash', 'geo_hash'], based.map((i) => [deviceId, branchId, i.table, i.uuid, i.version.hash, i.version.geo]));
     await insertMany(txn, 'sync_peers', ['device_id', 'branch_id', 'last_seq', 'last_package_id', 'person_name', 'last_imported_at'], [[deviceId, branchId, seq, packageId, person.name, now]]);
+    await savePeerState(txn, { deviceId, branchId, seq, full, myBranch: me.branchId, exportSeq: me.exportSeq, seen });
+    if (issuer !== issuerNow) await saveIssuer(issuer, txn);
     await txn.runAsync('INSERT INTO sync_imports (package_id, device_id, branch_id, seq, imported_at, backup_path, summary_json) VALUES (?, ?, ?, ?, ?, ?, ?)', [
       packageId, deviceId, branchId, seq, now, backupPath, JSON.stringify(plan.counts),
     ]);

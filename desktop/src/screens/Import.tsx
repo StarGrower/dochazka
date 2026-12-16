@@ -127,7 +127,8 @@ export default function Import({ path, position, more, onPick, onDone, onCancel 
 
   const m = step.at === 'preview' ? step.prepared.pkg.manifest : null;
   const p = step.at === 'preview' ? step.prepared.preview : null;
-  const nothing = p !== null && p.added + p.changed + p.deleted + p.conflicts.length === 0;
+  const roleText = p?.issuer === 'me' ? 'Telefon předává vystavování faktur tomuhle počítači.' : p?.issuer === 'other' ? 'Faktury bude dál vystavovat telefon, tady půjde psát jen koncepty.' : null;
+  const nothing = p !== null && p.issuer === null && p.added + p.changed + p.deleted + p.conflicts.length === 0;
 
   return (
     <>
@@ -199,6 +200,11 @@ export default function Import({ path, position, more, onPick, onDone, onCancel 
               </section>
 
               {nothing && <div className="notice good">Všechno už tu je, v souboru není nic nového.</div>}
+
+              {roleText && <div className="notice">{roleText}</div>}
+              {p.duplicateNumbers.length > 0 && (
+                <div className="notice bad">Pod číslem {p.duplicateNumbers.join(', ')} jsou dvě různé faktury, jedna z telefonu a jedna odsud. Nic se samo nepřečísluje: po načtení jednu zruš a vystav znovu s novým číslem.</div>
+              )}
 
               {p.changes.length > 0 && (
                 <details className="panel">

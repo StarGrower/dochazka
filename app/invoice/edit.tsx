@@ -59,6 +59,7 @@ import {
 } from '@/lib/invoices';
 import { listClients, saveClient } from '@/lib/orders';
 import { getSettings, updateSettings } from '@/lib/db';
+import { getIssuer } from '@/lib/issuer';
 import { ensureNotificationPermission } from '@/lib/reminders';
 import { sharePdf } from '@/lib/shareFile';
 import type { Client, DayOrder, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceReminder, InvoiceVersion, RemainderMode } from '@/lib/types';
@@ -93,6 +94,9 @@ export default function InvoiceEditScreen() {
   const [reminderDraft, setReminderDraft] = useState<string | null>(null);
   const [previewVersion, setPreviewVersion] = useState<InvoiceVersion | null>(null);
 
+  // Faktury vystavuje jen jedno zařízení (Nastavení -> Přenos do počítače).
+  const [canIssue, setCanIssue] = useState(true);
+
   const showInvoice = (next: Invoice) => {
     setInv(next);
     setRows(next.items.map(itemToRow));
@@ -104,6 +108,7 @@ export default function InvoiceEditScreen() {
   // přepsalo by to rozepsané úpravy).
   useEffect(() => {
     (async () => {
+      setCanIssue((await getIssuer()).role === 'me');
       setClients(await listClients());
       let loaded: Invoice | null = null;
       if (params.id) loaded = await getInvoice(Number(params.id));
@@ -544,6 +549,7 @@ export default function InvoiceEditScreen() {
         {inv.status === 'cancelled' && <Text style={styles.cancelled}>Faktura je zrušená - její číslo se už nepoužije. PDF jde sdílet s nápisem ZRUŠENO.</Text>}
         {overdue > 0 && !correcting && <Text style={styles.cancelled}>{overdueLabel(overdue)}</Text>}
         {correcting && <Text style={styles.hint}>Oprava vystavené faktury - uložením vznikne nová verze, původní zůstane v historii. Tvoje údaje a číslo účtu se berou z Nastavení.</Text>}
+        {!canIssue && draft && <Text style={styles.hint}>Faktury teď vystavuje počítač. Ulož koncept a pošli ho tam, nebo to změň v Nastavení › Přenos do počítače.</Text>}
         {inv.remainder && (
           <Text style={styles.hint}>
             Zbytek {formatDecimal(inv.remainder.hours)} h: {inv.remainder.mode === 'carry' ? 'ponechán k fakturaci později' : 'odepsán (sleva)'}.
@@ -781,7 +787,7 @@ export default function InvoiceEditScreen() {
               <TouchableOpacity style={styles.secondary} onPress={saveDraft} disabled={busy}>
                 <Text style={styles.secondaryText}>ULOŽIT KONCEPT</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.primary} onPress={issue} disabled={busy}>
+              <TouchableOpacity style={[styles.primary, !canIssue && styles.off]} onPress={issue} disabled={busy || !canIssue}>
                 {busy ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.primaryText}>VYSTAVIT FAKTURU</Text>}
               </TouchableOpacity>
             </>
@@ -801,7 +807,7 @@ export default function InvoiceEditScreen() {
               {busy ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.primaryText}>SDÍLET (PDF)</Text>}
             </TouchableOpacity>
           )}
-          {!correcting && (inv.status === 'issued' || inv.status === 'paid') && (
+          {!correcting && canIssue && (inv.status === 'issued' || inv.status === 'paid') && (
             <TouchableOpacity style={styles.secondary} onPress={correct} disabled={busy}>
               <Text style={styles.secondaryText}>OPRAVIT FAKTURU</Text>
             </TouchableOpacity>
@@ -855,7 +861,7 @@ export default function InvoiceEditScreen() {
             : previewDoc.status === 'draft'
               ? [
                   { label: 'Sdílet koncept', onPress: () => sharePreviewed(previewDoc, withNotes, null) },
-                  { label: 'VYSTAVIT', onPress: issue, primary: true },
+                  ...(canIssue ? [{ label: 'VYSTAVIT', onPress: issue, primary: true }] : []),
                 ]
               : correcting
                 ? [{ label: 'ULOŽIT OPRAVU', onPress: saveCorrection, primary: true }]
@@ -869,6 +875,7 @@ export default function InvoiceEditScreen() {
 
 // Rozměry podle předlohy (.grp, .fld, .chip, .btn, .warn, .gtot).
 const styles = StyleSheet.create({
+  off: { opacity: 0.4 },
   container: { flex: 1, backgroundColor: colors.background },
   loading: { marginTop: 40 },
   content: { paddingHorizontal: 16, paddingBottom: 32, gap: 8 },
