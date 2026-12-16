@@ -127,12 +127,16 @@ function recapTable(groups: WorkLogGroup[]): string {
   return `<table><tbody>${groups.map((g) => `<tr><td class="ell">${esc(g.name)}</td><td class="r">${esc(quantityTotalsLabel(g.totals))}</td><td class="r">${kcInvoice(g.amountKc)}</td></tr>`).join('')}</tbody></table>`;
 }
 
+// Výpis prací se tiskne jen se zapnutou přílohou a když je co vypsat -
+// podle toho i řádek „Příloha: …“ a počet stran.
+export const hasWorkLog = (inv: Pick<Invoice, 'workLog' | 'orderId'>) => inv.orderId !== null && (inv.workLog?.length ?? 0) > 0;
+
 export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const no = esc(inv.number || '—');
   const total = inv.totalKc;
   const bank = inv.payment === 'transfer';
   const iban = bank ? inv.supplier.iban : null;
-  const showLog = inv.withWorkLog && inv.workLog !== null && inv.orderId !== null;
+  const showLog = inv.withWorkLog && hasWorkLog(inv);
   const log = showLog ? (inv.workLog as WorkLogRow[]) : [];
   const summary = summarizeWorkLog(log);
   const watermark = inv.status === 'draft' ? 'KONCEPT' : inv.status === 'cancelled' ? 'ZRUŠENO' : '';

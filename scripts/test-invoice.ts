@@ -261,6 +261,20 @@ const tests: Array<[string, () => void]> = [
     assert.doesNotMatch(invoiceHtml(noAcc, { mode: 'print' }), /QR Platba|Doplň číslo účtu/);
     assert.match(invoiceHtml(noAcc, { mode: 'preview' }), /Doplň číslo účtu v Nastavení/);
   }],
+  ['PDF: bez přílohy žádný řádek „Příloha“, počet stran = skutečné strany', () => {
+    const cases: [string, Invoice, number][] = [
+      ['vypnutá příloha', sampleInvoice({ withWorkLog: false }), 1],
+      ['zapnutá, ale prázdný výpis', sampleInvoice({ withWorkLog: true, workLog: [] }), 1],
+      ['zapnutá bez zakázky', sampleInvoice({ withWorkLog: true, orderId: null }), 1],
+      ['zapnutá', sampleInvoice({ withWorkLog: true }), 2],
+    ];
+    for (const [name, inv, pages] of cases) {
+      const html = invoiceHtml(inv, { mode: 'print' });
+      assert.equal((html.match(/<section class="page">/g) ?? []).length, pages, name);
+      assert.equal(/Příloha: výpis prací/.test(html), pages > 1, name);
+      assert.deepEqual(html.match(/Strana \d+ z \d+/g), Array.from({ length: pages }, (_, i) => `Strana ${i + 1} z ${pages}`), name);
+    }
+  }],
   ['PDF: dlouhý výpis pokračuje na další strany se záhlavím, Strana X z Y', () => {
     const many: WorkSource[] = [];
     for (let d = 1; d <= 30; d++) {

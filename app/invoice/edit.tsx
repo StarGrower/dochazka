@@ -23,7 +23,7 @@ import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
-import { invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
+import { hasWorkLog, invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
 import {
   cancelInvoice,
   clientParty,
@@ -234,12 +234,18 @@ export default function InvoiceEditScreen() {
   };
   const openPreview = () => showPreview(draftDoc());
 
-  const toggleNotes = async (next: boolean) => {
+  // Volby v náhledu mění PDF hned. Příloha se u konceptu přepne i ve
+  // faktuře, u vystavené platí jen pro tohle sdílení.
+  const changePreview = async (change: { notes?: boolean; workLog?: boolean }) => {
     if (!previewDoc) return;
-    setWithNotes(next);
+    const notes = change.notes ?? withNotes;
+    const doc = change.workLog === undefined ? previewDoc : { ...previewDoc, withWorkLog: change.workLog };
+    setWithNotes(notes);
+    setPreviewDoc(doc);
+    if (change.workLog !== undefined && draft) update({ withWorkLog: change.workLog });
     setPreviewBusy(true);
     try {
-      setPreviewHtml(await html(previewDoc, 'preview', next));
+      setPreviewHtml(await html(doc, 'preview', notes));
     } finally {
       setPreviewBusy(false);
     }
@@ -553,10 +559,10 @@ export default function InvoiceEditScreen() {
           <>
             <Text style={styles.section}>PŘÍLOHA</Text>
             <ToggleRow
-              label="Výpis prací po dnech"
-              description={inv.workLog && inv.workLog.length > 0 ? 'Přidá 2. stranu s rozpisem' : 'Zakázka nemá nevyfakturovanou práci'}
-              value={inv.withWorkLog}
-              disabled={!draft}
+              label="Přiložit výpis prací"
+              description={hasWorkLog(inv) ? 'Přidá další stranu s rozpisem po dnech' : 'Zakázka nemá nevyfakturovanou práci'}
+              value={inv.withWorkLog && hasWorkLog(inv)}
+              disabled={!draft || !hasWorkLog(inv)}
               onValueChange={(v) => update({ withWorkLog: v })}
             />
           </>
@@ -611,8 +617,13 @@ export default function InvoiceEditScreen() {
         title={previewDoc?.status === 'draft' ? 'KONCEPT FAKTURY' : `FAKTURA ${previewDoc?.number ?? ''}`}
         busy={previewBusy}
         options={
-          previewDoc?.withWorkLog && (previewDoc.workNotes?.length ?? 0) > 0
-            ? [{ label: 'Zahrnout poznámky ke dnům', value: withNotes, onChange: toggleNotes }]
+          previewDoc && hasWorkLog(previewDoc)
+            ? [
+                { label: 'Přiložit výpis prací', value: previewDoc.withWorkLog, onChange: (v) => changePreview({ workLog: v }) },
+                ...(previewDoc.withWorkLog && (previewDoc.workNotes?.length ?? 0) > 0
+                  ? [{ label: 'Zahrnout poznámky ke dnům', value: withNotes, onChange: (v: boolean) => changePreview({ notes: v }) }]
+                  : []),
+              ]
             : []
         }
         actions={
