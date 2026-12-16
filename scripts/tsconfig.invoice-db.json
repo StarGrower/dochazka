@@ -13,5 +13,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "files": ["test-invoice-db.ts", "test-transfer.ts", "dprenos-inspect.ts", "transfer-check/check.ts", "pdf-check/generate.ts"]
+  "files": ["test-invoice-db.ts", "test-transfer.ts", "test-import.ts", "demo-dprenos.ts", "dprenos-inspect.ts", "transfer-check/check.ts", "pdf-check/generate.ts"]
 }

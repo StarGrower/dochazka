@@ -60,6 +60,8 @@
     "test:ares": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node scripts/test-ares.ts && TZ=Europe/Prague node node_modules/.cache/dochazka-tests/scripts/test-ares.js",
     "test:invoice-db": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db node scripts/run-invoice-db-test.js",
     "test:transfer": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db-transfer node scripts/run-invoice-db-test.js test-transfer",
+    "test:import": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db-import node scripts/run-invoice-db-test.js test-import",
+    "demo-dprenos": "tsc -p scripts/tsconfig.invoice-db.json && TZ=Europe/Prague TEST_DB_DIR=node_modules/.cache/dochazka-invoice-db/db-demo node scripts/run-invoice-db-test.js demo-dprenos",
     "dprenos": "tsc --ignoreConfig --ignoreDeprecations 6.0 --outDir node_modules/.cache/dochazka-tests --rootDir . --module commonjs --target es2020 --moduleResolution node --esModuleInterop --skipLibCheck --strict --types node scripts/dprenos-inspect.ts && node node_modules/.cache/dochazka-tests/scripts/dprenos-inspect.js"
   },
   "private": true

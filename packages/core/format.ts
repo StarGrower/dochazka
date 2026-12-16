@@ -46,6 +46,15 @@ export function formatDayLabel(isoDate: string): string {
   return `${weekday} ${day}. ${MONTHS_CS[month - 1].toLowerCase()} ${year}`;
 }
 
+const MONTHS_CS_GENITIVE = ['ledna', 'února', 'března', 'dubna', 'května', 'června', 'července', 'srpna', 'září', 'října', 'listopadu', 'prosince'];
+
+// "Út 6. října 2026" (počítačová appka).
+export function formatDayLong(isoDate: string): string {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const weekday = WEEKDAYS_CS_SHORT[(new Date(year, month - 1, day).getDay() + 6) % 7];
+  return `${weekday} ${day}. ${MONTHS_CS_GENITIVE[month - 1]} ${year}`;
+}
+
 // Záhlaví detailu dne - "ÚT 1. ZÁŘÍ" (bez roku, viz vizuální směr).
 export function formatDayHeaderTitle(isoDate: string): string {
   const [year, month, day] = isoDate.split('-').map(Number);

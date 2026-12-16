@@ -44,6 +44,8 @@ interface Loaded {
   rows: Map<string, Row[]>; // tabulka -> řádky
   byId: Map<string, Map<number, Row>>;
   orderPlaces: { order_id: number; place_id: number }[];
+  // Místa přenesená bez souřadnic: 0, 0 v databázi není poloha, ven nejde.
+  hiddenPlaces: Set<number>;
 }
 
 const entityOf = new Map(SYNC_ENTITIES.map((e) => [e.table, e]));
@@ -60,7 +62,8 @@ async function load(): Promise<Loaded> {
     byId.set(e.table, new Map(list.filter((r) => typeof r.id === 'number').map((r) => [r.id as number, r])));
   }
   const orderPlaces = await db.getAllAsync<{ order_id: number; place_id: number }>('SELECT order_id, place_id FROM order_places');
-  return { rows, byId, orderPlaces };
+  const hidden = await db.getAllAsync<{ id: number }>('SELECT id FROM places WHERE coords_hidden = 1');
+  return { rows, byId, orderPlaces, hiddenPlaces: new Set(hidden.map((p) => p.id)) };
 }
 
 // --- výběr podle rozsahu ---
@@ -152,6 +155,30 @@ function parseIds(value: string | number | null | undefined): number[] {
 // order_id -1 = ručně "bez zakázky".
 export const NO_ORDER = 'bez-zakazky';
 
+// JSON faktury (snímek verze, převzaté zbytky) má uvnitř místní čísla - při
+// exportu se mění na uuid, při importu zpátky.
+export function mapInvoiceJson(text: unknown, ref: (table: string, id: unknown) => string | number | null): string | null {
+  if (typeof text !== 'string') return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const tables: Record<string, string> = { orderId: 'orders', clientId: 'clients', invoiceBatchId: 'invoice_batches', invoiceId: 'invoices' };
+  const fix = (o: Record<string, unknown>) => {
+    for (const [k, table] of Object.entries(tables)) if (k in o) o[k] = ref(table, o[k]);
+  };
+  if (Array.isArray(v)) v.forEach((x) => fix(x as Record<string, unknown>));
+  else if (v && typeof v === 'object') {
+    const snapshot = v as Record<string, unknown>;
+    if ('id' in snapshot) snapshot.id = ref('invoices', snapshot.id);
+    fix(snapshot);
+    if (Array.isArray(snapshot.carries)) snapshot.carries.forEach((c) => fix(c as Record<string, unknown>));
+  }
+  return JSON.stringify(v);
+}
+
 class Converter {
   private l: Loaded;
   constructor(l: Loaded) {
@@ -171,27 +198,8 @@ class Converter {
     return e.naturalKey.map((c) => (e.refs?.[c] ? this.ref(e.refs[c], r[c]) ?? '' : String(r[c]))).join('|');
   }
 
-  // JSON faktury (snímek verze, převzaté zbytky) má uvnitř místní čísla.
   invoiceJson(text: string | number | null): string | null {
-    if (typeof text !== 'string') return null;
-    let v: unknown;
-    try {
-      v = JSON.parse(text);
-    } catch {
-      return text;
-    }
-    const tables: Record<string, string> = { orderId: 'orders', clientId: 'clients', invoiceBatchId: 'invoice_batches', invoiceId: 'invoices' };
-    const fix = (o: Record<string, unknown>) => {
-      for (const [k, table] of Object.entries(tables)) if (k in o) o[k] = this.ref(table, o[k]);
-    };
-    if (Array.isArray(v)) v.forEach((x) => fix(x as Record<string, unknown>));
-    else if (v && typeof v === 'object') {
-      const snapshot = v as Record<string, unknown>;
-      if ('id' in snapshot) snapshot.id = this.ref('invoices', snapshot.id);
-      fix(snapshot);
-      if (Array.isArray(snapshot.carries)) snapshot.carries.forEach((c) => fix(c as Record<string, unknown>));
-    }
-    return JSON.stringify(v);
+    return mapInvoiceJson(text, (table, id) => this.ref(table, id));
   }
 
   record(e: SyncEntity, r: Row, extra: Record<string, TransferValue>, withGeo: boolean): TransferRecord {
@@ -207,7 +215,7 @@ class Converter {
     if (e.table === 'invoices') data.carry_json = this.invoiceJson(r.carry_json);
     Object.assign(data, extra);
     const record: TransferRecord = { uuid: this.key(e, r), updatedAt: (r.updated_at as string | null) ?? null, hash: contentHash(data), data };
-    if (withGeo && e.geo) {
+    if (withGeo && e.geo && !(e.table === 'places' && this.l.hiddenPlaces.has(r.id as number))) {
       record.geo = Object.fromEntries(e.geo.map((c) => [c, r[c] as number | null]));
       record.geoHash = contentHash(record.geo);
     }

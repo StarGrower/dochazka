@@ -18,6 +18,37 @@ Vyvíjí se na Windows/WSL2 (bez Macu), bez placených služeb.
 **Etapa 3 (přejezdy, trasy, km, mapa) + ikona, logo a úvodní animace - HOTOVO, build OVĚŘEN (run 37218589500, 15m34s, vše zelené vč. react-native-maps a react-native-svg, `.ipa` ~15 MB). Čeká na test v terénu - viz "Etapa 3 - co testovat v terénu".**
 - Etapa 4 (export, záloha) - nezačato.
 
+## Počítačová appka (`desktop/`, plán v `PLAN_DESKTOP.md`)
+
+### Etapa B - kostra, načtení z telefonu, přehled, detail dne (jen čtení)
+
+- **Stavba:** Tauri 2 + React. Logika je v `packages/core` (společná s
+  telefonem), Rust (`desktop/src-tauri/src`) jen otevírá SQLite, soubory,
+  zálohy a Správce přihlašovacích údajů. Dešifruje WebCrypto v okně.
+- **Data:** `%APPDATA%\Dochazka`: `spolecne.db` (seznam osob),
+  `lide\<uuid>\dochazka.db` (každý člověk zvlášť, stejné schéma a migrace
+  jako telefon), `zalohy\<uuid>\`. Jiná složka na zkoušení: proměnná
+  `DOCHAZKA_SLOZKA`.
+- **Import** (`transferMerge.ts`, `transferImport.ts`, `transferPreview.ts`):
+  porovnání obsahu proti poslednímu společnému stavu, náhled, výběr verze u
+  rozdílů, záloha, jedna transakce. Starší balíček nic nenačte. Vrácení =
+  obnova zálohy z doby před načtením. Testy `npm run test:import`.
+- **Zkoušení bez telefonu:** `npm run demo-dprenos` vyrobí vymyšlené
+  balíčky do `private/demo`. `npm run dev` v `desktop/` pustí okno v
+  prohlížeči s náhradou Rustu (`dev/backend.ts`); výběr souboru tam
+  nahrazuje `balicek.txt` ve složce s daty.
+- **Sestavení:** `.github/workflows/build-windows.yml` (testy v Rustu,
+  `.msi` a `.exe` v artefaktu `Dochazka-Windows`). Lokálně jsou potřeba
+  Visual Studio Build Tools (C++ a Windows SDK). Instalátor není podepsaný.
+- **Mapa:** dlaždice OpenStreetMap se stahují jen pro zobrazený výřez a jdou
+  vypnout; bez internetu zůstane trasa.
+
+**Pro etapu C (přenos zpět):**
+
+- `acks` z balíčku se zatím nepoužívají. Když obě strany znají jiný společný
+  stav, musí z toho být rozdíl k výběru, ne tiché přepsání.
+- Balíček bez poloh: pobyty a přejezdy mají v počítači polohu prázdnou.
+  Zpáteční balíček s tím nesmí polohy v telefonu smazat.
 ## Etapy 5-7 - zakázky, stroje, kniha jízd (jeden build)
 
 ### Společná migrace v5 (`user_version` 4 -> 5)
