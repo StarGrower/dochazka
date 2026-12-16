@@ -288,7 +288,14 @@ export function stripJpegMetadata(jpeg: Uint8Array): Uint8Array {
   return out;
 }
 
-const fromBase64 = (text: string) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+// Obyčejný cyklus: Uint8Array.from přes řetězec je u stovek fotek v telefonu
+// znatelně pomalejší.
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
 
 // --- celý balíček ---
 
