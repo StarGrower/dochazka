@@ -29,6 +29,8 @@ import { todayIso } from '@/lib/format';
 import { versionLabel } from '@/lib/invoiceFiles';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
 import { renderInvoicePdf, storeMissingPdfs, versionPdfFile } from '@/lib/invoicePdf';
+import { daysOverdue, overdueLabel } from '@/lib/invoiceFilter';
+import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { hasWorkLog, invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
 import {
   cancelInvoice,
@@ -52,6 +54,8 @@ import {
   suggestInvoiceNumber,
 } from '@/lib/invoices';
 import { listClients, saveClient } from '@/lib/orders';
+import { getSettings } from '@/lib/db';
+import { ensureNotificationPermission } from '@/lib/reminders';
 import { sharePdf } from '@/lib/shareFile';
 import type { Client, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceVersion, RemainderMode } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
@@ -154,6 +158,7 @@ export default function InvoiceEditScreen() {
   }
 
   const draft = inv.status === 'draft';
+  const overdue = daysOverdue(inv, todayIso());
   const editable = draft || correcting;
   const fromOrder = inv.orderId !== null;
   const total = invoiceTotal(inv.items);
@@ -395,6 +400,9 @@ export default function InvoiceEditScreen() {
     const list = await listInvoiceVersions(saved.id as number);
     setVersions(list);
     storeMissingPdfs();
+    // Poprvé se zeptá na povolení upozornění (hlídání splatnosti).
+    if ((await getSettings()).invoiceOverdueReminders) await ensureNotificationPermission();
+    syncInvoiceReminders();
     Alert.alert(title, 'Poslat PDF odběrateli?', [
       { text: 'Později', style: 'cancel' },
       { text: 'Náhled a sdílet', onPress: () => showPreview(saved, list[list.length - 1] ?? null) },
@@ -482,6 +490,7 @@ export default function InvoiceEditScreen() {
           style: 'destructive',
           onPress: async () => {
             await cancelInvoice(inv);
+            syncInvoiceReminders();
             const fresh = inv.id !== null ? await getInvoice(inv.id) : null;
             if (fresh) setInv(fresh);
           },
@@ -492,6 +501,7 @@ export default function InvoiceEditScreen() {
 
   const togglePaid = async () => {
     await setInvoicePaid(inv, inv.status !== 'paid');
+    syncInvoiceReminders();
     const fresh = inv.id !== null ? await getInvoice(inv.id) : null;
     if (fresh) setInv(fresh);
   };
@@ -510,6 +520,7 @@ export default function InvoiceEditScreen() {
       />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {inv.status === 'cancelled' && <Text style={styles.cancelled}>Faktura je zrušená - její číslo se už nepoužije. PDF jde sdílet s nápisem ZRUŠENO.</Text>}
+        {overdue > 0 && !correcting && <Text style={styles.cancelled}>{overdueLabel(overdue)}</Text>}
         {correcting && <Text style={styles.hint}>Oprava vystavené faktury - uložením vznikne nová verze, původní zůstane v historii. Tvoje údaje a číslo účtu se berou z Nastavení.</Text>}
         {inv.remainder && (
           <Text style={styles.hint}>

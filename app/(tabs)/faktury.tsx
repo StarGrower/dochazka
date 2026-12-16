@@ -6,15 +6,15 @@
 // zaškrtávání; výběr zůstává i po změně filtru (jde tak poskládat z víc
 // filtrů) a „Sdílet vybrané“ pošle PDF platné verze každé faktury.
 
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 
 import BottomSheetModal from '@/components/BottomSheetModal';
 import SafeScreen from '@/components/SafeScreen';
 import ToggleRow from '@/components/ToggleRow';
 import { czDate } from '@/lib/invoiceCalc';
-import { clientsOf, daysOverdue, invoicesLabel, matchesFilter, monthLabel, monthsOf, type InvoiceFilter } from '@/lib/invoiceFilter';
+import { clientsOf, daysOverdue, invoicesLabel, matchesFilter, monthLabel, monthsOf, overdueLabel, type InvoiceFilter } from '@/lib/invoiceFilter';
 import { invoicePdfs, storeMissingPdfs, zipFiles } from '@/lib/invoicePdf';
 import { kcInvoice } from '@/lib/invoiceReport';
 import { listInvoices } from '@/lib/invoices';
@@ -54,6 +54,14 @@ export default function InvoicesScreen() {
       load();
     }, [load])
   );
+
+  // Návrat do appky druhý den: překreslit s novým dneškem (po splatnosti).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') load();
+    });
+    return () => sub.remove();
+  }, [load]);
 
   const today = todayIso();
   const unpaid = (items ?? []).filter((i) => i.status === 'issued');
@@ -144,10 +152,17 @@ export default function InvoicesScreen() {
           <Text style={styles.kl}>NEZAPLACENO</Text>
         </View>
         <View style={styles.k}>
-          <Text style={[styles.kv, overdue.length > 0 && styles.red]}>{formatKc(overdue.reduce((s, i) => s + i.totalKc, 0))}</Text>
-          <Text style={styles.kl}>PO SPLATNOSTI</Text>
+          <Text style={styles.kv}>{invoicesLabel(unpaid.length)}</Text>
+          <Text style={styles.kl}>ČEKÁ NA PLATBU</Text>
         </View>
       </View>
+      {overdue.length > 0 && (
+        <TouchableOpacity style={styles.late} onPress={() => setFilter('overdue')}>
+          <Text style={styles.lateText}>
+            Po splatnosti: {invoicesLabel(overdue.length)}, {kcInvoice(overdue.reduce((s, i) => s + i.totalKc, 0))}
+          </Text>
+        </TouchableOpacity>
+      )}
 
       <View style={styles.flt}>
         {FILTERS.map((f) => (
@@ -176,7 +191,7 @@ export default function InvoicesScreen() {
           const late = daysOverdue(i, today) > 0;
           const on = selecting && selected.has(i.id as number);
           const label =
-            i.status === 'draft' ? 'KONCEPT' : i.status === 'paid' ? 'ZAPLACENO' : i.status === 'cancelled' ? 'ZRUŠENÁ' : late ? 'PO SPLATNOSTI' : `SPLATNÁ ${czDate(i.dueDate)}`;
+            i.status === 'draft' ? 'KONCEPT' : i.status === 'paid' ? 'ZAPLACENO' : i.status === 'cancelled' ? 'ZRUŠENÁ' : late ? overdueLabel(daysOverdue(i, today)) : `SPLATNÁ ${czDate(i.dueDate)}`;
           // Koncept číslo nemá (přidělí se při vystavení), jen ručně zadané.
           return (
             <TouchableOpacity
@@ -243,6 +258,8 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 22, paddingHorizontal: 16, paddingBottom: 12 },
   h1: { color: colors.text, fontFamily: fonts.headingBold, fontSize: fs(28), letterSpacing: 0.84, lineHeight: fs(30) },
+  late: { minHeight: MIN_TOUCH, justifyContent: 'center', marginHorizontal: 16, marginBottom: 12, paddingHorizontal: 12, borderRadius: radii.card, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.card },
+  lateText: { color: colors.danger, fontFamily: fonts.bodySemiBold, fontSize: fs(15) },
   topButtons: { flexDirection: 'row', gap: 8 },
   clients: { minHeight: MIN_TOUCH, paddingHorizontal: 12, borderRadius: radii.card, backgroundColor: colors.card, justifyContent: 'center' },
   clientsText: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(14) },

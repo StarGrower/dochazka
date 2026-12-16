@@ -11,6 +11,7 @@ import NumPad from '@/components/NumPad';
 import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { getSettings, updateSettings } from '@/lib/db';
+import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { openIosSettings } from '@/lib/locationTracking';
 import { ensureNotificationPermission, evaluateRemindersSafe } from '@/lib/reminders';
 import type { AppSettings } from '@/lib/types';
@@ -39,6 +40,7 @@ export default function PripominkyScreen() {
     setSettings((s) => (s ? { ...s, ...partial } : s));
     await updateSettings(partial);
     evaluateRemindersSafe();
+    syncInvoiceReminders();
   };
 
   // Zapnutí typu připomenutí -> nejdřív oprávnění k upozorněním.
@@ -145,6 +147,14 @@ export default function PripominkyScreen() {
           value={settings.remindersOnlyWorkdays}
           onValueChange={(v) => patch({ remindersOnlyWorkdays: v })}
         />
+
+        <Text style={styles.section}>FAKTURACE</Text>
+        <ToggleRow
+          label="Faktura po splatnosti"
+          description="V 8:00 den po splatnosti a znovu za 7 dní, dokud není zaplacená"
+          value={settings.invoiceOverdueReminders}
+          onValueChange={(v) => enable({ invoiceOverdueReminders: v }, v)}
+        />
       </ScrollView>
     </SafeScreen>
   );
@@ -165,6 +175,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     minHeight: MIN_TOUCH,
   },
+  section: { color: colors.textMuted, fontFamily: fonts.headingBold, fontSize: fs(14), letterSpacing: 1.1, marginTop: 14, marginBottom: 8 },
   label: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(15) },
   timeInput: {
     borderWidth: 1,

@@ -432,6 +432,7 @@ export interface AppSettings {
   defaultDueDays: number; // výchozí splatnost faktury ve dnech
   vatPayer: boolean; // vypnuto = na faktuře "Nejsem plátce DPH."
   registryText: string; // zápis v rejstříku (pod dodavatelem na faktuře)
+  invoiceOverdueReminders: boolean; // upozornění den a 8 dní po splatnosti (lib/invoiceReminders.ts)
   // --- Trasy jízd (etapa 3) ---
   routeTrackingEnabled: boolean; // GPS během přejezdu (jen úsporný režim)
   routeQuality: RouteQuality;
@@ -484,6 +485,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultDueDays: 7,
   vatPayer: false,
   registryText: 'Fyzická osoba zapsaná v živnostenském rejstříku.',
+  invoiceOverdueReminders: true,
   routeTrackingEnabled: true,
   routeQuality: 'economical',
   minTripMeters: 300,

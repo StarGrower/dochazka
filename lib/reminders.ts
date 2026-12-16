@@ -56,8 +56,9 @@ export interface WorkStay {
 }
 
 interface StayPayload {
-  kind: 'stay' | 'day' | 'fuel' | 'machine' | 'health';
+  kind: 'stay' | 'day' | 'fuel' | 'machine' | 'health' | 'invoice';
   machineId?: number;
+  invoiceId?: number;
   at?: string;
   station?: string;
   date: string;
@@ -336,6 +337,7 @@ async function handleResponse(r: NotificationResponse): Promise<string | null> {
     return `/fuel/edit?lat=${payload.latitude ?? ''}&lon=${payload.longitude ?? ''}&at=${encodeURIComponent(payload.at ?? '')}`;
   }
   if (payload.kind === 'machine' && payload.machineId) return r.actionId === 'open' ? `/machine/${payload.machineId}` : null;
+  if (payload.kind === 'invoice') return r.actionId === 'open' && payload.invoiceId ? `/invoice/edit?id=${payload.invoiceId}` : null;
   const { date } = payload;
 
   await addDebugLogEntry({

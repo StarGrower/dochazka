@@ -1012,8 +1012,8 @@ async function migrateV11Notes(db: SQLite.SQLiteDatabase): Promise<void> {
 //   faktury a s PDF. PDF je BLOB přímo v databázi, ne soubor vedle - tím
 //   je automaticky v šifrované záloze i v obnově.
 // - invoice_reminders: historie odeslaných upomínek
-// - výchozí splatnost je nově 7 dní; dřívější výchozích 14 se ukládalo při
-//   každém uložení Moje údaje, takže se od vlastní volby nepozná -> smazat
+// - výchozí splatnost je nově 7 dní; dřívějších výchozích 14 se uložilo už
+//   opuštěním pole v Moje údaje, takže se od vlastní volby nepozná -> smazat
 //   (platí nová výchozí, jde přepsat). Vystavené faktury se nemění.
 async function migrateV12InvoiceVersions(db: SQLite.SQLiteDatabase): Promise<void> {
   await db.execAsync(`
@@ -1536,6 +1536,7 @@ const SETTINGS_KEYS: { [K in keyof AppSettings]: string } = {
   defaultDueDays: 'default_due_days',
   vatPayer: 'vat_payer',
   registryText: 'registry_text',
+  invoiceOverdueReminders: 'invoice_overdue_reminders',
   routeTrackingEnabled: 'route_tracking_enabled',
   routeQuality: 'route_quality',
   minTripMeters: 'min_trip_meters',

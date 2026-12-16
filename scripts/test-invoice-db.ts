@@ -20,6 +20,8 @@ const { invoiceHtml } = require('../lib/invoiceReport') as typeof import('../lib
 const { todayIso } = require('../lib/format') as typeof import('../lib/format');
 const { versionLabel } = require('../lib/invoiceFiles') as typeof import('../lib/invoiceFiles');
 const { addDaysIso } = require('../lib/invoiceCalc') as typeof import('../lib/invoiceCalc');
+const { planInvoiceReminders, syncInvoiceReminders } = require('../lib/invoiceReminders') as typeof import('../lib/invoiceReminders');
+const { notifications } = require('../modules/dochazka-native/src/DochazkaNative') as unknown as { notifications: Map<string, { body: string; fireAtMs: number; data: string }> };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 import type { Invoice } from '../lib/types';
@@ -231,6 +233,49 @@ async function main() {
       const id = await invoices.saveInvoice(draft);
       assert.deepEqual((await invoices.getInvoice(id))!.workNotes, draft.workNotes);
       assert.ok((draft.workNotes ?? []).length > 0);
+    }],
+    ['splatnost: upozornění v 8:00 den po splatnosti a za 7 dní; zaplacení, oprava, vypnutí, obnova', async () => {
+      const at = (iso: string, h = 8) => new Date(`${iso}T${String(h).padStart(2, '0')}:00:00`).getTime();
+      const base = { id: 9, number: '2026009', status: 'issued' as const, dueDate: '2026-12-23', totalKc: 20562, client: { name: 'Aleš Kalenský', address: '', ico: '', dic: '' } };
+      const plan = planInvoiceReminders([base], at('2026-12-20'), true);
+      assert.deepEqual(plan.map((p) => p.fireAtMs), [at('2026-12-24'), at('2026-12-31')]);
+      assert.equal(plan[0].body.replace(/\u00a0/g, ' '), 'Faktura 2026009 (Aleš Kalenský, 20 562 Kč) je 1 den po splatnosti.');
+      assert.match(plan[1].body, /je 8 dní po splatnosti/);
+      assert.equal(planInvoiceReminders([base], at('2026-12-24', 9), true).length, 1);
+      assert.equal(planInvoiceReminders([{ ...base, status: 'paid' as never }], at('2026-12-20'), true).length, 0);
+      assert.equal(planInvoiceReminders([base], at('2026-12-20'), false).length, 0);
+
+      // proti databázi
+      const free = await invoices.newInvoice(null);
+      const inv = await invoices.issueInvoice({
+        ...free, issueDate: '2026-12-16', dueDays: 7, client: { name: 'X', address: '', ico: '', dic: '' }, items: [{ name: 'Práce', description: '', quantity: 1, unit: 'paušál', unitPriceKc: 100 }],
+      });
+      for (const i of await invoices.listInvoices()) if (i.status === 'issued' && i.id !== inv.id) await invoices.setInvoicePaid(i, true);
+      const now = at('2026-12-16', 12);
+      const times = () => [...notifications.values()].map((n) => n.fireAtMs).sort();
+      await syncInvoiceReminders(now);
+      assert.deepEqual(times(), [at('2026-12-24'), at('2026-12-31')]);
+      assert.equal(JSON.parse([...notifications.values()][0].data).invoiceId, inv.id);
+      // oprava přeplánuje
+      const fixed = await invoices.correctInvoice({ ...inv, dueDays: 14 });
+      await syncInvoiceReminders(now);
+      assert.deepEqual(times(), [at('2026-12-31'), at('2027-01-07')]);
+      // obnova zálohy do jiného telefonu: v systému nic není, stav v DB ano
+      notifications.clear();
+      await syncInvoiceReminders(now);
+      assert.equal(notifications.size, 2);
+      // vypnutí v Nastavení / zapnutí
+      await db.updateSettings({ invoiceOverdueReminders: false });
+      await syncInvoiceReminders(now);
+      assert.equal(notifications.size, 0);
+      await db.updateSettings({ invoiceOverdueReminders: true });
+      await syncInvoiceReminders(now);
+      assert.equal(notifications.size, 2);
+      // zaplacení zruší
+      await invoices.setInvoicePaid(fixed, true);
+      await syncInvoiceReminders(now);
+      assert.equal(notifications.size, 0);
+      assert.equal((await db.listReminderStates('inv|')).length, 0);
     }],
   ];
 

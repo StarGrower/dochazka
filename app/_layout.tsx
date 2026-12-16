@@ -19,6 +19,7 @@ import KeyboardDoneAccessory from '@/components/KeyboardDoneAccessory';
 import { colors, FONT_SCALE_STORAGE_KEY } from '@/theme';
 import { backupBeforeMigration } from '@/lib/backup';
 import { getSettings, initDb, setPreMigrationHook } from '@/lib/db';
+import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { initLocationTracking } from '@/lib/locationTracking';
 import { setNavigationReady } from '@/lib/reminders';
 import { finishLegacyVisitMigrationIfNeeded } from '@/lib/visits';
@@ -93,6 +94,8 @@ export default function RootLayout() {
       // běží v Expo Go, kde nativní modul neexistuje) nesmí appce
       // zabránit nastartovat, proto samostatný .catch (ne společný s initDb).
       .then(() => initLocationTracking().catch(() => {}))
+      // Splatnost faktur: dorovnat naplánovaná upozornění.
+      .then(() => syncInvoiceReminders())
       .catch((err) => setDbError(err instanceof Error ? err : new Error(String(err))));
   }, []);
 
@@ -103,6 +106,15 @@ export default function RootLayout() {
   }, [fontError, dbError]);
 
   const ready = fontsLoaded && dbReady;
+
+  // I po návratu do appky (mohla být na pozadí přes půlnoc).
+  useEffect(() => {
+    if (!dbReady) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') syncInvoiceReminders();
+    });
+    return () => sub.remove();
+  }, [dbReady]);
 
   // Navigace existuje -> "Upravit v aplikaci" z upozornění může otevřít den.
   useEffect(() => {
