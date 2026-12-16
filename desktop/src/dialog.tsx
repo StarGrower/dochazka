@@ -2,11 +2,13 @@
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
 
+import { isLocked } from './ui';
+
 export function Modal({ title, onClose, children, actions, wide = false, paper = false }: { title: string; onClose(): void; children?: ReactNode; actions: ReactNode; wide?: boolean; paper?: boolean }) {
   const id = useId();
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || isLocked()) return;
       e.stopPropagation();
       onClose();
     };

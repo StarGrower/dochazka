@@ -113,6 +113,8 @@ export const openedFiles = () => invoke<string[]>('opened_files');
 export const readFile = async (path: string) => new Uint8Array(await invoke<ArrayBuffer>('file_read', { path }));
 export const getSecret = () => invoke<string | null>('secret_get');
 export const setSecret = (value: string | null) => invoke<void>('secret_set', { value });
+export const helloAvailable = () => invoke<boolean>('hello_available');
+export const helloVerify = () => invoke<boolean>('hello_verify'); // false = člověk okno zavřel
 const on = <T>(event: string, fn: (v: T) => void) => (isTauri() ? listen<T>(event, (e) => fn(e.payload)) : Promise.resolve(() => {}));
 export const onFilesOpened = (fn: () => void) => on<null>('files-opened', fn);
 export const onFilesDragged = (fn: (over: boolean) => void) => on<boolean>('files-dragged', fn);

@@ -8,6 +8,8 @@ import { monthLabel, todayIso } from '../../packages/core/format';
 import { lastImport, type ImportLog } from '../../packages/core/transferImport';
 import { undoLastImport } from './importFlow';
 import { closeWindow, onCloseRequested, onFilesDragged, onFilesOpened, openedFiles } from './platform';
+import { loadLock, watchIdle, type LockConfig } from './lock';
+import { LockScreen } from './LockScreen';
 import { activate, activeProfile, getPreference, listProfiles, openShared, setPreference, type Profile } from './profiles';
 import Changes from './screens/Changes';
 import Day, { type Unsaved } from './screens/Day';
@@ -17,10 +19,11 @@ import Orders, { type OrderView } from './screens/Orders';
 import Overview from './screens/Overview';
 import Reports from './screens/Reports';
 import Send from './screens/Send';
+import Settings from './screens/Settings';
 import { AskHost } from './dialog';
-import { Icon, Logo, message, whenText } from './ui';
+import { Icon, isLocked, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'import' | 'send';
+type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'import' | 'send' | 'settings';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -53,6 +56,10 @@ export default function App() {
   const [orderView, setOrderView] = useState<OrderView>({ kind: 'list' });
   const [invoiceView, setInvoiceView] = useState<InvoiceView>({ kind: 'list' });
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
+  const [lock, setLock] = useState<LockConfig | null>(null); // null = zámek vypnutý
+  const [closed, setClosed] = useState<'start' | 'idle' | null>(null); // zamčeno
+  const [closedNote, setClosedNote] = useState<string | null>(null);
+  const [renew, setRenew] = useState(false); // odemčeno záchranným kódem
 
   const onError = useCallback((e: unknown) => setError(message(e)), []);
 
@@ -69,7 +76,18 @@ export default function App() {
     unsaved.current = u;
   }, []);
   const leave = useCallback((go: () => void) => (unsaved.current ? setLeaving({ go }) : go()), []);
-  useEffect(() => onCloseRequested(() => (unsaved.current ? (setLeaving({ go: closeWindow }), false) : true)), []);
+  useEffect(() => onCloseRequested(() => {
+    if (!unsaved.current) return true;
+    if (isLocked()) setClosedNote('Appka má neuložené úpravy. Odemkni ji, ulož je a pak ji zavři.');
+    else setLeaving({ go: closeWindow });
+    return false;
+  }), []);
+
+  const lockNow = useCallback(() => {
+    setClosedNote(null);
+    setClosed('idle');
+  }, []);
+  useEffect(() => (lock && lock.minutes > 0 && !closed ? watchIdle(lock.minutes, lockNow) : undefined), [lock, closed, lockNow]);
 
   // Přetažení, dvojklik i tlačítko končí tady. Soubory jdou jeden po druhém.
   const addFiles = useCallback((paths: string[]) => {
@@ -95,6 +113,9 @@ export default function App() {
   useEffect(() => {
     (async () => {
       await openShared();
+      const saved = await loadLock();
+      setLock(saved);
+      if (saved) setClosed('start');
       const list = await listProfiles();
       const wanted = await getPreference('osoba');
       const first = list.find((p) => p.id === wanted) ?? list[0];
@@ -147,7 +168,8 @@ export default function App() {
   const locked = screen === 'import';
 
   return (
-    <div className="app">
+    <>
+    <div className={`app ${closed ? 'hidden' : ''}`} inert={closed !== null}>
       <aside className="side">
         <Logo />
         <nav className="nav">
@@ -158,11 +180,13 @@ export default function App() {
           <button className={screen === 'reports' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('reports')}><Icon name="vykazy" />Výkazy</button>
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
           <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
+          <button className={screen === 'settings' ? 'on' : ''} disabled={locked || !ready} onClick={() => go('settings')}><Icon name="nastaveni" />Nastavení</button>
         </nav>
         <div className="bottom">
           <button className="btn p" disabled={locked || !ready} onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           <button className="btn" disabled={locked || !profile} onClick={() => go('send')}><Icon name="poslat" size={18} />Poslat do telefonu</button>
           <div className="muted small" style={{ padding: '4px 6px' }}>{last ? `Poslední přenos: ${whenText(last.importedAt)}` : 'Zatím bez přenosu'}</div>
+          {lock && <button className="btn" onClick={lockNow}><Icon name="zamek" size={18} />Zamknout</button>}
           {last?.backupPath && <button className="btn" disabled={locked} onClick={() => leave(() => countOwnChanges(last.importedAt).then((n) => { setLost(n); setAsking(true); }).catch(onError))}>Vrátit poslední načtení</button>}
         </div>
       </aside>
@@ -189,7 +213,9 @@ export default function App() {
               nextFile();
             }}
           />
-        ) : !ready ? null : !profile ? (
+        ) : !ready ? null : screen === 'settings' ? (
+          <Settings lock={lock} renew={renew} onLock={setLock} onRenewed={() => setRenew(false)} onLockNow={lockNow} />
+        ) : !profile ? (
           <div className="empty">
             <h1 className="cd">Zatím tu nic není</h1>
             <p style={{ color: '#C9C5B9', fontSize: 16 }}>V telefonu vytvoř balíček (Nastavení → Přenos do počítače) a načti ho tady. Data zůstanou jen v tomhle počítači.</p>
@@ -249,5 +275,14 @@ export default function App() {
         </div>
       )}
     </div>
+    {lock && closed && (
+      <LockScreen config={lock} auto={closed === 'start'} note={closedNote} onUnlock={(how) => {
+        setClosed(null);
+        if (how !== 'code') return;
+        setRenew(true);
+        go('settings');
+      }} />
+    )}
+    </>
   );
 }

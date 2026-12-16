@@ -1,6 +1,6 @@
 [package]
 name = "dochazka"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 
@@ -24,7 +24,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 # Tvorba PDF; verze musí sedět s tou, kterou používá tauri.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT"] }
+windows-future = "0.3"
 
 [profile.release]
 strip = true

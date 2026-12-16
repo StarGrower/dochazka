@@ -16,6 +16,8 @@ const PATHS: Record<string, ReactNode> = {
   vlevo: <path d="M15 18l-6-6 6-6" />,
   vpravo: <path d="M9 18l6-6-6-6" />,
   ok: <path d="M5 12l5 5 9-10" />,
+  zamek: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+  nastaveni: <path d="M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h9M17 18h3M15 16v4" />,
   telefon: <><rect x="5" y="2" width="14" height="20" rx="3" /><path d="M10 18h4" /></>,
 };
 
@@ -62,5 +64,7 @@ export function shiftDay(iso: string, days: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// Šipky, Enter a Esc nesmí zabrat, když se píše nebo je fokus na tlačítku.
-export const isTyping = (e: KeyboardEvent) => e.ctrlKey || e.altKey || e.metaKey || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+export const isLocked = () => document.querySelector('.lock') !== null;
+
+// Šipky, Enter a Esc nesmí zabrat, když se píše nebo je appka zamčená.
+export const isTyping = (e: KeyboardEvent) => isLocked() || e.ctrlKey || e.altKey || e.metaKey || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));

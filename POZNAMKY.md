@@ -1679,3 +1679,9 @@ pak navážu etapou 2 (uložená místa).
 - **Faktury**: `Invoices.tsx` (seznam, hromadné uložení), `InvoiceEdit.tsx` (koncept, vystavení, oprava, zrušení), `InvoiceReminder.tsx`. Pravidla i číslování jsou funkce z `packages/core/invoices.ts`.
 - **Hromadné sdílení** na počítači = uložit PDF do složky nebo jako ZIP. Ve vybrané složce se nic nepřepisuje, druhý soubor stejného jména dostane „(2)“ (`write_chosen` v `lib.rs`).
 - `packages/core/spayd.ts` bere `qrcode` přes `import`: `require` ve Vite nefunguje. Typy jsou v `packages/core/qrcode.d.ts`.
+
+## Zámek appky na počítači (etapa C6)
+- `desktop/src/lock.ts` (heslo, záchranný kód, nečinnost), `LockScreen.tsx`, `screens/Settings.tsx`, `src-tauri/src/hello.rs`. Nastavení je ve `spolecne.db` pod klíčem `zamek`, ukládají se jen otisky (PBKDF2).
+- Chrání před zvědavým kolegou, databázi nešifruje. Zamčená appka zůstává pod zámkem rozdělaná, neuložené úpravy se neztratí.
+- **Windows Hello** funguje i mimo Microsoft Store, dotaz musí patřit k oknu appky (`IUserConsentVerifierInterop`), jinak se otevře za ním. Na počítači bez nastaveného Hello se volba neukáže.
+- **Ztracené heslo i kód**: se zavřenou appkou smazat ve `spolecne.db` řádek `nastaveni` s klíčem `zamek`. O data se nepřijde.

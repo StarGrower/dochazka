@@ -181,3 +181,7 @@ details summary { cursor: pointer; font-weight: 600; }
 .items .input.sub { margin-top: 6px; font-size: 14px; }
 .items td.f { display: table-cell; }
 .f input.num.price { width: 100px; }
+.app.hidden { visibility: hidden; }
+.lock { position: fixed; inset: 0; z-index: 5000; background: #131311; display: flex; align-items: center; justify-content: center; }
+.lock > div { width: 380px; display: flex; flex-direction: column; gap: 24px; }
+.lock .input { min-width: 0; width: 100%; }

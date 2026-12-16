@@ -69,6 +69,9 @@ export function devBackend(): Plugin {
     secret_set: ({ value }) => {
       secret = value;
     },
+    // Windows Hello: jde, když ve složce s daty leží hello.txt; obsah "ano" potvrdí.
+    hello_available: () => fs.existsSync(`${root}/hello.txt`),
+    hello_verify: () => fs.readFileSync(`${root}/hello.txt`, 'utf8').trim() === 'ano',
     // Přetažení nebo dvojklik: cesty v otevrit.txt ve složce s daty.
     opened_files() {
       const list = `${root}/otevrit.txt`;

@@ -1,6 +1,7 @@
 // Příkazy pro okno appky: databáze, zálohy, výběr souboru a heslo. Výpočty i
 // slučování jsou ve společném jádru (packages/core), šifra ve WebCrypto.
 
+mod hello;
 mod pdf;
 mod store;
 
@@ -245,6 +246,16 @@ fn secret_set(value: Option<String>) -> Res<()> {
     }
 }
 
+#[tauri::command(async)]
+fn hello_available() -> bool {
+    hello::available()
+}
+
+#[tauri::command(async)]
+fn hello_verify(window: tauri::WebviewWindow) -> Res<bool> {
+    hello::verify(window.hwnd().map_err(text)?)
+}
+
 fn files_in(args: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
     args.into_iter().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect()
 }
@@ -291,7 +302,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, pick_save, pick_folder, file_write, file_show, pdf_make, opened_files, file_read, secret_get, secret_set
+            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, pick_save, pick_folder, file_write, file_show, pdf_make, opened_files, file_read, secret_get, secret_set, hello_available, hello_verify
         ])
         .run(tauri::generate_context!())
         .expect("Docházku se nepodařilo spustit");
