@@ -1659,3 +1659,8 @@ pak navážu etapou 2 (uložená místa).
   Vyfakturovaný zápis jde upravit jen v časech a poznámce.
 - Změna času pobytu dopočítá hodiny jen u jediného zápisu, který délce pobytu
   odpovídal. Ručně zadané hodiny zůstanou.
+
+## Zakázky na počítači
+- `desktop/src/screens/Orders.tsx` (seznam), `OrderDetail.tsx`, `OrderEdit.tsx`, `OrderAssign.tsx`, `Clients.tsx`. Všechny výpočty i zápisy jsou funkce z `packages/core/orders.ts`, tedy stejné jako v telefonu.
+- ARES: okno smí na internet jen na `ares.gov.cz` (a mapové dlaždice), viz `csp` v `tauri.conf.json`. Dotaz odejde až po kliknutí na „Doplnit“ nebo „Najít“ a obsahuje jen IČO nebo název.
+- Otázky ano/ne: `ask()` z `desktop/src/dialog.tsx`, ne `confirm()`.

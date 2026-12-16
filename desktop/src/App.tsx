@@ -11,10 +11,12 @@ import { activate, activeProfile, getPreference, listProfiles, openShared, setPr
 import Changes from './screens/Changes';
 import Day, { type Unsaved } from './screens/Day';
 import Import from './screens/Import';
+import Orders, { type OrderView } from './screens/Orders';
 import Overview from './screens/Overview';
+import { AskHost } from './dialog';
 import { Icon, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'changes' | 'import';
+type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'import';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -23,8 +25,8 @@ interface Waiting {
 const refuse = (path: string) =>
   /\.dprenos$/i.test(path) ? null : /\.dochazka$/i.test(path) ? 'Tohle je záloha, ne přenos z telefonu.' : 'Tento soubor appka neumí načíst.';
 
-const LATER = ['zakazky', 'faktury', 'vykazy', 'stroje', 'lide'] as const;
-const LATER_LABEL = { zakazky: 'Zakázky', faktury: 'Faktury', vykazy: 'Výkazy', stroje: 'Stroje', lide: 'Lidé' };
+const LATER = ['faktury', 'vykazy', 'stroje', 'lide'] as const;
+const LATER_LABEL = { faktury: 'Faktury', vykazy: 'Výkazy', stroje: 'Stroje', lide: 'Lidé' };
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -43,6 +45,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // po načtení / vrácení překreslit
   const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne
+  const [orderView, setOrderView] = useState<OrderView>({ kind: 'list' });
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
 
   const onError = useCallback((e: unknown) => setError(message(e)), []);
@@ -108,6 +111,7 @@ export default function App() {
   };
 
   const switchProfile = async (id: string) => {
+    setOrderView({ kind: 'list' });
     await activate(id);
     await setPreference('osoba', id);
     await refresh();
@@ -142,6 +146,7 @@ export default function App() {
         <nav className="nav">
           <button className={screen === 'overview' ? 'on' : ''} disabled={locked} onClick={() => go('overview')}><Icon name="prehled" />Přehled</button>
           <button className={screen === 'day' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('day')}><Icon name="dny" />Dny a docházka</button>
+          <button className={screen === 'orders' ? 'on' : ''} disabled={locked || !profile} onClick={() => { go('orders'); setOrderView({ kind: 'list' }); }}><Icon name="zakazky" />Zakázky</button>
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
           <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
         </nav>
@@ -183,6 +188,8 @@ export default function App() {
           </div>
         ) : screen === 'day' ? (
           <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
+        ) : screen === 'orders' ? (
+          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
         ) : screen === 'changes' ? (
           <Changes onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
         ) : (
@@ -194,6 +201,7 @@ export default function App() {
         <div className="drop"><div className="cd"><Icon name="nacist" size={56} />Pusť soubor pro načtení z telefonu</div></div>
       )}
 
+      <AskHost />
       {leaving && (
         <div className="modal" role="dialog" aria-modal="true" aria-labelledby="rozdelane">
           <div>
