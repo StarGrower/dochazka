@@ -8,23 +8,33 @@
 // "První den týdne" SKUTEČNĚ ovládá kalendářní mřížku (MonthGrid).
 // "Hmatová odezva" byla v opravě 2 úplně odstraněna (zadání E).
 
+import { File, Paths } from 'expo-file-system';
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { reloadAppAsync } from 'expo';
 import Constants from 'expo-constants';
 import Storage from 'expo-sqlite/kv-store';
 import { router, useFocusEffect } from 'expo-router';
 
+import BottomSheetModal from '@/components/BottomSheetModal';
+import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import SafeScreen from '@/components/SafeScreen';
 import ScreenHeader from '@/components/ScreenHeader';
 import SegmentedControl from '@/components/SegmentedControl';
 import ToggleRow from '@/components/ToggleRow';
+import { backupNow, isBackupConfigured } from '@/lib/backup';
 import { getSettings, updateSettings, wipeAllData } from '@/lib/db';
 import type { AppSettings, FontScale } from '@/lib/types';
+import { runExclusive } from '@/lib/visits';
+import DochazkaNative from '../../modules/dochazka-native/src/DochazkaNative';
 import { colors, fonts, radii, MIN_TOUCH, fs, FONT_SCALE_STORAGE_KEY } from '@/theme';
 
 export default function AplikaceSettingsScreen() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [wiping, setWiping] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [backupState, setBackupState] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setSettings(await getSettings());
@@ -58,40 +68,57 @@ export default function AplikaceSettingsScreen() {
     });
   };
 
-  const handleWipe = () => {
-    Alert.alert(
-      'Smazat všechna data',
-      'Tahle akce je nevratná - zmizí všechny dny, kategorie i nastavení.',
-      [
-        { text: 'Zrušit', style: 'cancel' },
-        {
-          text: 'Pokračovat',
-          style: 'destructive',
-          onPress: () => {
-            Alert.alert(
-              'Opravdu smazat úplně vše?',
-              'Poslední varování - tohle se nedá vzít zpět.',
-              [
-                { text: 'Zrušit', style: 'cancel' },
-                {
-                  text: 'Smazat vše',
-                  style: 'destructive',
-                  onPress: async () => {
-                    await wipeAllData();
-                    try {
-                      Storage.setItemSync(FONT_SCALE_STORAGE_KEY, 'normal');
-                    } catch {
-                      // viz handleFontScale
-                    }
-                    router.replace('/');
-                  },
-                },
-              ]
-            );
-          },
-        },
-      ]
-    );
+  const canWipe = confirmText.trim().toUpperCase() === 'SMAZAT' && !busy;
+
+  const openWipe = () => {
+    setConfirmText('');
+    setBackupState('');
+    setWiping(true);
+  };
+
+  const handleBackup = async () => {
+    if (!isBackupConfigured()) {
+      setWiping(false);
+      router.push('/settings/zaloha');
+      return;
+    }
+    setBusy(true);
+    setBackupState('Zálohuji…');
+    try {
+      await backupNow('před smazáním všech dat');
+      setBackupState('Záloha je hotová.');
+    } catch (err) {
+      setBackupState(`Záloha se nepovedla: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleWipe = async () => {
+    if (!canWipe) return;
+    setBusy(true);
+    try {
+      // Ve frontě s přepočtem pobytů - ať událost polohy nezapisuje doprostřed.
+      await runExclusive(() => wipeAllData());
+    } catch (err) {
+      setBusy(false);
+      Alert.alert('Smazání se nepovedlo', `Data zůstala, jak byla.\n${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    try {
+      for (const id of await DochazkaNative.pendingNotificationIds()) DochazkaNative.cancelNotification(id);
+      Storage.setItemSync(FONT_SCALE_STORAGE_KEY, 'normal');
+      // dřív sdílené výkazy, faktury a přenosy v dočasné složce
+      for (const item of Paths.cache.list()) if (item instanceof File && /\.(pdf|xlsx|dprenos|zip|txt)$/i.test(item.name)) item.delete();
+    } catch {
+      // upozornění ani písmo nejsou důvod tvrdit, že se mazání nepovedlo
+    }
+    // Znovunačtení: hlídání polohy a obrazovky začnou z prázdné databáze.
+    await reloadAppAsync('smazání všech dat').catch(() => {
+      setBusy(false);
+      setWiping(false);
+      router.replace('/');
+    });
   };
 
   if (!settings) return null;
@@ -133,12 +160,12 @@ export default function AplikaceSettingsScreen() {
         </TouchableOpacity>
 
         <Text style={styles.sectionHeader}>DATA</Text>
-        <View style={styles.rowDisabled}>
+        <TouchableOpacity style={styles.row} onPress={() => router.push('/settings/zaloha')}>
           <Text style={styles.label}>Záloha a obnova dat</Text>
-          <Text style={styles.badge}>PŘIPRAVUJEME</Text>
-        </View>
+          <Text style={styles.value}>›</Text>
+        </TouchableOpacity>
 
-        <TouchableOpacity style={styles.dangerButton} onPress={handleWipe}>
+        <TouchableOpacity style={styles.dangerButton} onPress={openWipe}>
           <Text style={styles.dangerButtonText}>SMAZAT VŠECHNA DATA</Text>
         </TouchableOpacity>
 
@@ -148,6 +175,42 @@ export default function AplikaceSettingsScreen() {
           <Text style={styles.value}>{Constants.expoConfig?.version ?? '-'}</Text>
         </View>
       </ScrollView>
+
+      <BottomSheetModal
+        visible={wiping}
+        onClose={() => !busy && setWiping(false)}
+        footer={
+          <View style={styles.footerRow}>
+            <TouchableOpacity style={styles.footerCancel} onPress={() => setWiping(false)} disabled={busy}>
+              <Text style={styles.value}>Zrušit</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.footerCta, !canWipe && styles.disabled]} onPress={handleWipe} disabled={!canWipe}>
+              <Text style={styles.footerCtaText}>SMAZAT VŠE</Text>
+            </TouchableOpacity>
+          </View>
+        }
+      >
+        <Text style={styles.modalTitle}>SMAZAT VŠECHNA DATA</Text>
+        <Text style={styles.modalText}>
+          Nevratně zmizí všechny dny, pobyty, trasy, stroje, tankování, zakázky, odběratelé, faktury i nastavení. Zůstanou jen zašifrované
+          zálohy ve složce, kterou máš vybranou, a heslo pro přenos. Data v počítači se nezmění.
+        </Text>
+        <TouchableOpacity style={styles.backupButton} onPress={handleBackup} disabled={busy}>
+          <Text style={styles.label}>Nejdřív zálohovat</Text>
+        </TouchableOpacity>
+        {!!backupState && <Text style={styles.modalText}>{backupState}</Text>}
+        <Text style={styles.modalText}>Pro potvrzení napiš slovo SMAZAT.</Text>
+        <TextInput
+          style={styles.input}
+          value={confirmText}
+          onChangeText={setConfirmText}
+          placeholder="SMAZAT"
+          placeholderTextColor={colors.textMuted}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
+        />
+      </BottomSheetModal>
     </SafeScreen>
   );
 }
@@ -165,20 +228,8 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     marginBottom: 8,
   },
-  rowDisabled: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.card,
-    borderRadius: radii.card,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 8,
-    opacity: 0.5,
-  },
   label: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(15) },
   value: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(14) },
-  badge: { color: colors.textMuted, fontFamily: fonts.bodySemiBold, fontSize: fs(10), letterSpacing: 0.5 },
   sectionHeader: {
     color: colors.textMuted,
     fontFamily: fonts.headingBold,
@@ -196,5 +247,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 4,
   },
+  modalTitle: { color: colors.text, fontFamily: fonts.headingBold, fontSize: fs(16), letterSpacing: 1, marginBottom: 10 },
+  modalText: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(14), lineHeight: fs(20), marginBottom: 10 },
+  backupButton: { minHeight: MIN_TOUCH, borderRadius: radii.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, paddingHorizontal: 12, minHeight: 50, color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(16), backgroundColor: colors.background, marginBottom: 8 },
+  footerRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  footerCancel: { height: 52, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  footerCta: { flex: 1, height: 52, borderRadius: radii.card, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center' },
+  footerCtaText: { color: colors.onAccent, fontFamily: fonts.headingBold, fontSize: fs(17), letterSpacing: 1 },
+  disabled: { opacity: 0.4 },
   dangerButtonText: { color: colors.danger, fontFamily: fonts.headingBold, fontSize: fs(14), letterSpacing: 1 },
 });
