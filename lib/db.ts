@@ -220,7 +220,7 @@ async function migrateAddCategoryKind(db: SQLite.SQLiteDatabase): Promise<void> 
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -229,6 +229,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 8) return 'dochazka-zaloha-pred-fakturaci.db';
   if (fromVersion === 9) return 'dochazka-zaloha-pred-upravou-fakturace.db';
   if (fromVersion === 10) return 'dochazka-zaloha-pred-poznamkami.db';
+  if (fromVersion === 11) return 'dochazka-zaloha-pred-opravami-faktur.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -295,6 +296,10 @@ async function runVersionedMigrations(db: SQLite.SQLiteDatabase, hadExistingDb: 
   if (version < 11) {
     await migrateV11Notes(db);
     await db.execAsync('PRAGMA user_version = 11');
+  }
+  if (version < 12) {
+    await migrateV12InvoiceVersions(db);
+    await db.execAsync('PRAGMA user_version = 12');
   }
 }
 
@@ -1000,6 +1005,44 @@ async function migrateV10InvoiceStates(db: SQLite.SQLiteDatabase): Promise<void>
 async function migrateV11Notes(db: SQLite.SQLiteDatabase): Promise<void> {
   await addColumnIfMissing(db, 'day_work_records', 'note', "TEXT NOT NULL DEFAULT ''");
   await addColumnIfMissing(db, 'invoices', 'work_notes_json', 'TEXT');
+}
+
+// Migrace v12 - opravy vystavených faktur a upomínky (jen nové tabulky):
+// - invoice_versions: každé vystavení / oprava = verze se snímkem celé
+//   faktury a s PDF. PDF je BLOB přímo v databázi, ne soubor vedle - tím
+//   je automaticky v šifrované záloze i v obnově.
+// - invoice_reminders: historie odeslaných upomínek
+// - výchozí splatnost je nově 7 dní; dřívější výchozích 14 se ukládalo při
+//   každém uložení Moje údaje, takže se od vlastní volby nepozná -> smazat
+//   (platí nová výchozí, jde přepsat). Vystavené faktury se nemění.
+async function migrateV12InvoiceVersions(db: SQLite.SQLiteDatabase): Promise<void> {
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS invoice_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid TEXT NOT NULL DEFAULT (${UUID_SQL}),
+      invoice_id INTEGER NOT NULL,
+      version INTEGER NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'issued',
+      created_at TEXT NOT NULL,
+      number TEXT NOT NULL,
+      issue_date TEXT NOT NULL,
+      total_kc REAL NOT NULL DEFAULT 0,
+      snapshot_json TEXT NOT NULL,
+      pdf BLOB,
+      UNIQUE (invoice_id, version)
+    );
+    CREATE TABLE IF NOT EXISTS invoice_reminders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid TEXT NOT NULL DEFAULT (${UUID_SQL}),
+      invoice_id INTEGER NOT NULL,
+      sent_at TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      with_pdf INTEGER NOT NULL DEFAULT 0,
+      with_qr INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_invoice_reminders_invoice ON invoice_reminders (invoice_id);
+    DELETE FROM settings WHERE key = 'default_due_days' AND value = '14';
+  `);
 }
 
 async function migrateV8Duplicates(db: SQLite.SQLiteDatabase): Promise<void> {

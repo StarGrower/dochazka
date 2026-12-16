@@ -7,6 +7,9 @@
 // fakturu" fakturu zamkne, přidělí číslo z řady a odečte práci
 // z Nevyfakturováno; při nižších hodinách se zeptá, co se zbytkem.
 //
+// „Opravit fakturu“ u vystavené: stejný formulář (kromě čísla), uložení =
+// nová verze; starší verze jsou dole v Historii a jdou otevřít a sdílet.
+//
 // Parametry: ?id= (uložená faktura), ?orderId= (nová ze zakázky - když už
 // koncept ze zakázky existuje, otevře se ten), bez parametrů = bez zakázky.
 
@@ -23,27 +26,34 @@ import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
 import { todayIso } from '@/lib/format';
+import { versionLabel } from '@/lib/invoiceFiles';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
+import { renderInvoicePdf, storeMissingPdfs, versionPdfFile } from '@/lib/invoicePdf';
 import { hasWorkLog, invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
 import {
   cancelInvoice,
   clientParty,
+  correctInvoice,
+  correctionRemainder,
   deleteDraft,
+  ensureFirstVersion,
   findDraftForOrder,
   getInvoice,
+  getVersionInvoice,
   invoiceNumberTaken,
   issueInvoice,
+  listInvoiceVersions,
   newInvoice,
   openDraft,
   prepareIssue,
   saveInvoice,
   setInvoicePaid,
+  startCorrection,
   suggestInvoiceNumber,
 } from '@/lib/invoices';
 import { listClients, saveClient } from '@/lib/orders';
-import { A4_NO_MARGINS } from '@/lib/pdfPage';
-import { sharePdfFromHtml } from '@/lib/shareFile';
-import type { Client, Invoice, InvoiceParty, InvoicePayment, RemainderMode } from '@/lib/types';
+import { sharePdf } from '@/lib/shareFile';
+import type { Client, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceVersion, RemainderMode } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 const DUE_CHOICES = [7, 14, 30];
@@ -66,6 +76,17 @@ export default function InvoiceEditScreen() {
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<ItemRow[]>([]);
   const [newClient, setNewClient] = useState<InvoiceParty | null>(null);
+  // Oprava vystavené faktury: původní stav (pro „Zahodit změny“), null = neopravuje se.
+  const [original, setOriginal] = useState<Invoice | null>(null);
+  const [versions, setVersions] = useState<InvoiceVersion[]>([]);
+  const [previewVersion, setPreviewVersion] = useState<InvoiceVersion | null>(null);
+
+  const showInvoice = (next: Invoice) => {
+    setInv(next);
+    setRows(next.items.map(itemToRow));
+    setIssueText(czDate(next.issueDate));
+    setDaysText(String(next.dueDays));
+  };
 
   // Načte se jednou při otevření (ne při každém návratu na obrazovku -
   // přepsalo by to rozepsané úpravy).
@@ -84,18 +105,25 @@ export default function InvoiceEditScreen() {
         return;
       }
       if (loaded.id !== null) loaded = await openDraft(loaded);
-      setInv(loaded);
-      setRows(loaded.items.map(itemToRow));
-      setIssueText(czDate(loaded.issueDate));
-      setDaysText(String(loaded.dueDays));
+      await ensureFirstVersion(loaded);
+      if (loaded.id !== null) setVersions(await listInvoiceVersions(loaded.id));
+      showInvoice(loaded);
     })();
   }, [params.id, params.orderId]);
 
-  // Seznam odběratelů znovu po návratu ze "Spravovat odběratele".
+  // Seznam odběratelů znovu po návratu ze "Spravovat odběratele"; údaje
+  // vybraného odběratele se v rozepsané faktuře dorovnají podle seznamu.
+  const correcting = original !== null;
   useFocusEffect(
     useCallback(() => {
-      listClients().then(setClients);
-    }, [])
+      listClients().then((list) => {
+        setClients(list);
+        setInv((v) => {
+          const c = v && (v.status === 'draft' || correcting) ? list.find((x) => x.id === v.clientId) : undefined;
+          return v && c ? { ...v, client: clientParty(c) } : v;
+        });
+      });
+    }, [correcting])
   );
 
   // Duplicita ručně zadaného čísla - hlídá se průběžně (výsledek podle čísla).
@@ -126,6 +154,7 @@ export default function InvoiceEditScreen() {
   }
 
   const draft = inv.status === 'draft';
+  const editable = draft || correcting;
   const fromOrder = inv.orderId !== null;
   const total = invoiceTotal(inv.items);
   const numberOk = isValidInvoiceNumber(inv.number);
@@ -220,31 +249,37 @@ export default function InvoiceEditScreen() {
 
   const draftDoc = () => {
     const party = newClient && newClient.name.trim() ? newClient : inv.client;
-    return draft ? { ...current(), client: party } : inv;
+    return editable ? { ...current(), client: party } : inv;
   };
+  const latest = versions.length > 0 ? versions[versions.length - 1] : null;
 
   // Sdílení vždy přes náhled: teprve „Sdílet“ v náhledu otevře systémové sdílení.
-  const showPreview = async (doc: Invoice) => {
+  const showPreview = async (doc: Invoice, version: InvoiceVersion | null) => {
     setBusy(true);
     try {
       setWithNotes(false);
       setPreviewDoc(doc);
+      setPreviewVersion(version);
       setPreviewHtml(await html(doc, 'preview', false));
     } finally {
       setBusy(false);
     }
   };
-  const openPreview = () => showPreview(draftDoc());
+  const openPreview = () => showPreview(draftDoc(), editable ? null : latest);
+  const openVersion = async (v: InvoiceVersion) => {
+    const doc = await getVersionInvoice(v.id);
+    if (doc) await showPreview(doc, v);
+  };
 
   // Volby v náhledu mění PDF hned. Příloha se u konceptu přepne i ve
-  // faktuře, u vystavené platí jen pro tohle sdílení.
+  // faktuře (i u opravy), u vystavené platí jen pro tohle sdílení.
   const changePreview = async (change: { notes?: boolean; workLog?: boolean }) => {
     if (!previewDoc) return;
     const notes = change.notes ?? withNotes;
     const doc = change.workLog === undefined ? previewDoc : { ...previewDoc, withWorkLog: change.workLog };
     setWithNotes(notes);
     setPreviewDoc(doc);
-    if (change.workLog !== undefined && draft) update({ withWorkLog: change.workLog });
+    if (change.workLog !== undefined && editable) update({ withWorkLog: change.workLog });
     setPreviewBusy(true);
     try {
       setPreviewHtml(await html(doc, 'preview', notes));
@@ -256,13 +291,17 @@ export default function InvoiceEditScreen() {
   const closePreview = () => {
     setPreviewHtml(null);
     setPreviewDoc(null);
+    setPreviewVersion(null);
   };
 
-  // PDF z náhledu (koncept s nápisem KONCEPT) - nic se neukládá ani nemění.
-  const sharePreviewed = async (doc: Invoice, notes: boolean) => {
+  // PDF z náhledu (koncept s nápisem KONCEPT). Verze beze změny voleb se
+  // sdílí z uloženého PDF, jinak se vytvoří PDF jen pro tohle sdílení.
+  const sharePreviewed = async (doc: Invoice, notes: boolean, version: InvoiceVersion | null) => {
     setBusy(true);
     try {
-      await sharePdfFromHtml(await html(doc, 'print', notes), `Faktura-${doc.number}`, `Faktura č. ${doc.number}`, A4_NO_MARGINS);
+      const saved = version && !notes ? await getVersionInvoice(version.id) : null;
+      const file = version && saved && saved.withWorkLog === doc.withWorkLog ? await versionPdfFile(version.id) : await renderInvoicePdf(doc, notes);
+      await sharePdf(file, `Faktura č. ${doc.number}`);
     } catch (err) {
       Alert.alert('Sdílení se nepovedlo', err instanceof Error ? err.message : String(err));
     } finally {
@@ -313,12 +352,7 @@ export default function InvoiceEditScreen() {
       try {
         const base = await withClient();
         const issued = await issueInvoice({ ...base, ...dates, items: ready.items }, mode);
-        setInv(issued);
-        setIssueText(czDate(issued.issueDate));
-        Alert.alert(`Faktura č. ${issued.number} je vystavená`, 'Poslat PDF odběrateli?', [
-          { text: 'Později', style: 'cancel' },
-          { text: 'Náhled a sdílet', onPress: () => showPreview(issued) },
-        ]);
+        await afterSave(issued, `Faktura č. ${issued.number} je vystavená`);
       } catch (err) {
         Alert.alert('Faktura se nevystavila', err instanceof Error ? err.message : String(err));
       } finally {
@@ -326,28 +360,99 @@ export default function InvoiceEditScreen() {
       }
     };
 
-    const confirm = (mode: RemainderMode | null) => {
+    askRemainder(remainder, ready, (mode) => {
       const extra = [
         fromOrder ? 'Práce ve výpisu se odečte z „Nevyfakturováno“.' : '',
         mode === 'carry' && remainder ? `Zbytek ${formatDecimal(remainder.hours)} h zůstane k fakturaci později.` : '',
         mode === 'writeoff' && remainder ? `Zbytek ${formatDecimal(remainder.hours)} h se odepíše (sleva).` : '',
         noAccount ? 'Chybí číslo účtu - faktura bude bez QR Platby.' : '',
       ].filter(Boolean);
-      Alert.alert(`Vystavit fakturu č. ${ready.number} na ${amount}?`, ['Potom už nepůjde měnit.', ...extra].join('\n\n'), [
+      Alert.alert(`Vystavit fakturu č. ${ready.number} na ${amount}?`, ['Potom půjde změnit jen přes „Opravit fakturu“ (uloží se nová verze).', ...extra].join('\n\n'), [
         { text: 'Zrušit', style: 'cancel' },
         { text: 'Vystavit', onPress: () => go(mode) },
       ]);
-    };
+    });
+  };
 
-    if (remainder) {
-      const workHours = formatDecimal(remainder.hours + (hoursMismatch(ready.items, ready.workLog, ready.carries)?.itemHours ?? 0));
-      const itemHours = formatDecimal(hoursMismatch(ready.items, ready.workLog, ready.carries)?.itemHours ?? 0);
-      Alert.alert(`Odpracováno ${workHours} h, fakturuješ ${itemHours} h.`, `Co se zbytkem ${formatDecimal(remainder.hours)} h?`, [
-        { text: 'Nechat k fakturaci později', onPress: () => confirm('carry') },
-        { text: 'Odepsat (sleva)', onPress: () => confirm('writeoff') },
-        { text: 'Zpět', style: 'cancel' },
-      ]);
-    } else confirm(null);
+  // Fakturuje se míň hodin, než je odpracováno -> co se zbytkem.
+  const askRemainder = (remainder: Omit<InvoiceRemainder, 'mode'> | null, doc: Invoice, next: (mode: RemainderMode | null) => void) => {
+    if (!remainder) {
+      next(null);
+      return;
+    }
+    const itemHours = hoursMismatch(doc.items, doc.workLog, doc.carries)?.itemHours ?? 0;
+    Alert.alert(`Odpracováno ${formatDecimal(remainder.hours + itemHours)} h, fakturuješ ${formatDecimal(itemHours)} h.`, `Co se zbytkem ${formatDecimal(remainder.hours)} h?`, [
+      { text: 'Nechat k fakturaci později', onPress: () => next('carry') },
+      { text: 'Odepsat (sleva)', onPress: () => next('writeoff') },
+      { text: 'Zpět', style: 'cancel' },
+    ]);
+  };
+
+  // Po vystavení / uložení opravy: zamknout, uložit PDF verze, nabídnout sdílení.
+  const afterSave = async (saved: Invoice, title: string) => {
+    setOriginal(null);
+    showInvoice(saved);
+    const list = await listInvoiceVersions(saved.id as number);
+    setVersions(list);
+    storeMissingPdfs();
+    Alert.alert(title, 'Poslat PDF odběrateli?', [
+      { text: 'Později', style: 'cancel' },
+      { text: 'Náhled a sdílet', onPress: () => showPreview(saved, list[list.length - 1] ?? null) },
+    ]);
+  };
+
+  // --- oprava vystavené faktury ---
+
+  const beginCorrection = async () => {
+    const next = await startCorrection(inv);
+    setOriginal(inv);
+    showInvoice(next);
+  };
+
+  const correct = () => {
+    if (inv.status !== 'paid') {
+      beginCorrection();
+      return;
+    }
+    Alert.alert('Faktura je označená jako zaplacená. Opravdu upravit?', undefined, [
+      { text: 'Ne', style: 'cancel' },
+      { text: 'Upravit', onPress: beginCorrection },
+    ]);
+  };
+
+  const discardCorrection = () =>
+    Alert.alert('Zahodit změny?', 'Faktura zůstane, jak byla.', [
+      { text: 'Pokračovat v opravě', style: 'cancel' },
+      {
+        text: 'Zahodit',
+        style: 'destructive',
+        onPress: () => {
+          if (original) showInvoice(original);
+          setNewClient(null);
+          setOriginal(null);
+        },
+      },
+    ]);
+
+  // Uložení opravy: datum? -> (zbytek hodin, když se změnily?) -> nová verze.
+  const saveCorrection = () => {
+    if (!validate(true)) return;
+    closePreview();
+    askIssueDate(async (dates) => {
+      const doc = { ...current(), ...dates };
+      const { remainder, ask } = await correctionRemainder(doc);
+      askRemainder(ask ? remainder : null, doc, async (mode) => {
+        setBusy(true);
+        try {
+          const saved = await correctInvoice({ ...(await withClient()), ...dates }, mode);
+          await afterSave(saved, `Oprava faktury č. ${saved.number} je uložená`);
+        } catch (err) {
+          Alert.alert('Oprava se neuložila', err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      });
+    });
   };
 
   const resetNumber = async () => update({ numberManual: false, number: await suggestInvoiceNumber(inv.issueDate) });
@@ -401,11 +506,11 @@ export default function InvoiceEditScreen() {
       <ScreenHeader
         title="FAKTURA"
         subtitle={fromOrder ? `Ze zakázky ${inv.orderName ?? ''}` : 'Bez zakázky'}
-        right={<Text style={[styles.status, inv.status === 'paid' && styles.statusPaid, inv.status === 'cancelled' && styles.statusCancelled]}>{STATUS_LABEL[inv.status]}</Text>}
+        right={<Text style={[styles.status, inv.status === 'paid' && styles.statusPaid, inv.status === 'cancelled' && styles.statusCancelled]}>{correcting ? 'OPRAVA' : STATUS_LABEL[inv.status]}</Text>}
       />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {inv.status === 'cancelled' && <Text style={styles.cancelled}>Faktura je zrušená - její číslo se už nepoužije. PDF jde sdílet s nápisem ZRUŠENO.</Text>}
-        {(inv.status === 'issued' || inv.status === 'paid') && <Text style={styles.hint}>Vystavená faktura se už nemění - PDF jde kdykoli sdílet znovu stejné.</Text>}
+        {correcting && <Text style={styles.hint}>Oprava vystavené faktury - uložením vznikne nová verze, původní zůstane v historii. Tvoje údaje a číslo účtu se berou z Nastavení.</Text>}
         {inv.remainder && (
           <Text style={styles.hint}>
             Zbytek {formatDecimal(inv.remainder.hours)} h: {inv.remainder.mode === 'carry' ? 'ponechán k fakturaci později' : 'odepsán (sleva)'}.
@@ -414,7 +519,7 @@ export default function InvoiceEditScreen() {
 
         <Text style={styles.section}>ODBĚRATEL</Text>
         <View style={styles.group}>
-          {draft ? (
+          {editable ? (
             <View style={styles.chips}>
               {clients.map((c) => {
                 const on = inv.clientId === c.id;
@@ -432,7 +537,7 @@ export default function InvoiceEditScreen() {
               </TouchableOpacity>
             </View>
           ) : null}
-          {draft && newClient && (
+          {editable && newClient && (
             <View style={styles.newClient}>
               {(['name', 'address', 'ico', 'dic'] as const).map((field) => (
                 <TextInput
@@ -456,7 +561,7 @@ export default function InvoiceEditScreen() {
             </Text>
           )}
         </View>
-        {draft && (
+        {editable && (
           <TouchableOpacity onPress={() => router.push('/invoice/clients')} hitSlop={6}>
             <Text style={styles.link}>Spravovat odběratele ›</Text>
           </TouchableOpacity>
@@ -464,8 +569,8 @@ export default function InvoiceEditScreen() {
 
         <Text style={styles.section}>CO SE FAKTURUJE</Text>
         <View style={styles.group}>
-          {draft && <InvoiceItemsEditor rows={rows} onChange={changeRows} />}
-          {!draft && inv.items.map((i, idx) => (
+          {editable && <InvoiceItemsEditor rows={rows} onChange={changeRows} />}
+          {!editable && inv.items.map((i, idx) => (
             <View key={idx} style={[styles.itemRow, idx > 0 && styles.itemBorder]}>
               <View style={styles.itemText}>
                 <Text style={styles.itemName}>{i.name || '—'}</Text>
@@ -519,7 +624,7 @@ export default function InvoiceEditScreen() {
               placeholder="d. m. rrrr"
               placeholderTextColor={colors.textMuted}
               keyboardType="numbers-and-punctuation"
-              editable={draft}
+              editable={editable}
               inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
             />
           </View>
@@ -536,11 +641,11 @@ export default function InvoiceEditScreen() {
               onChangeText={setDays}
               onBlur={() => daysText === '' && setDays(String(inv.dueDays))}
               keyboardType="number-pad"
-              editable={draft}
+              editable={editable}
               inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
             />
           </View>
-          {draft && (
+          {editable && (
             <View style={[styles.chips, styles.fieldBorder]}>
               {DUE_CHOICES.map((d) => {
                 const on = inv.dueDays === d;
@@ -555,13 +660,13 @@ export default function InvoiceEditScreen() {
           <TouchableOpacity
             style={[styles.field, styles.fieldBorder]}
             onPress={() => setDuePickerOpen(true)}
-            disabled={!draft}
+            disabled={!editable}
             accessibilityLabel="Datum splatnosti"
           >
             <Text style={styles.fieldLabel}>Datum splatnosti</Text>
             <Text style={styles.dueValue}>
               {czDate(dueDate)}
-              {draft ? ' ›' : ''}
+              {editable ? ' ›' : ''}
             </Text>
           </TouchableOpacity>
           <Text style={styles.hint}>Počet dní a datum se přepočítávají navzájem; při změně data vystavení zůstane počet dní.</Text>
@@ -573,14 +678,14 @@ export default function InvoiceEditScreen() {
             {(['transfer', 'cash'] as InvoicePayment[]).map((p) => {
               const on = inv.payment === p;
               return (
-                <TouchableOpacity key={p} style={[styles.chip, on && styles.chipOn]} disabled={!draft} onPress={() => update({ payment: p })}>
+                <TouchableOpacity key={p} style={[styles.chip, on && styles.chipOn]} disabled={!editable} onPress={() => update({ payment: p })}>
                   <Text style={[styles.chipText, on && styles.chipTextOn]}>{p === 'transfer' ? 'Převodem' : 'Hotově'}</Text>
                 </TouchableOpacity>
               );
             })}
           </View>
           {noAccount ? (
-            <TouchableOpacity onPress={() => router.push('/settings/odberatele')} disabled={!draft}>
+            <TouchableOpacity onPress={() => router.push('/settings/odberatele')} disabled={!editable}>
               <Text style={styles.warn}>Doplň číslo účtu v Nastavení › Moje údaje - bez něj faktura nebude mít QR Platbu.</Text>
             </TouchableOpacity>
           ) : (
@@ -595,9 +700,29 @@ export default function InvoiceEditScreen() {
               label="Přiložit výpis prací"
               description={hasWorkLog(inv) ? 'Přidá další stranu s rozpisem po dnech' : 'Zakázka nemá nevyfakturovanou práci'}
               value={inv.withWorkLog && hasWorkLog(inv)}
-              disabled={!draft || !hasWorkLog(inv)}
+              disabled={!editable || !hasWorkLog(inv)}
               onValueChange={(v) => update({ withWorkLog: v })}
             />
+          </>
+        )}
+
+        {versions.length > 0 && !correcting && (
+          <>
+            <Text style={styles.section}>HISTORIE</Text>
+            <View style={styles.group}>
+              {[...versions].reverse().map((v, idx) => (
+                <TouchableOpacity key={v.id} style={[styles.field, idx > 0 && styles.fieldBorder]} onPress={() => openVersion(v)} disabled={busy}>
+                  <View style={styles.itemText}>
+                    <Text style={styles.itemName}>{versionLabel(v)}</Text>
+                    <Text style={styles.itemSub}>
+                      {kcInvoice(v.totalKc)}
+                      {versions.length > 1 ? (idx === 0 ? ' · platná' : ' · nahrazená') : ''}
+                    </Text>
+                  </View>
+                  <Text style={styles.linkText}>PDF ›</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
           </>
         )}
 
@@ -618,17 +743,32 @@ export default function InvoiceEditScreen() {
               </TouchableOpacity>
             </>
           )}
-          {!draft && (
+          {correcting && (
+            <>
+              <TouchableOpacity style={styles.primary} onPress={saveCorrection} disabled={busy}>
+                {busy ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.primaryText}>ULOŽIT OPRAVU</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.danger} onPress={discardCorrection} disabled={busy}>
+                <Text style={styles.dangerText}>Zahodit změny</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          {!editable && (
             <TouchableOpacity style={styles.primary} onPress={openPreview} disabled={busy}>
               {busy ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.primaryText}>SDÍLET (PDF)</Text>}
             </TouchableOpacity>
           )}
-          {(inv.status === 'issued' || inv.status === 'paid') && (
+          {!correcting && (inv.status === 'issued' || inv.status === 'paid') && (
+            <TouchableOpacity style={styles.secondary} onPress={correct} disabled={busy}>
+              <Text style={styles.secondaryText}>OPRAVIT FAKTURU</Text>
+            </TouchableOpacity>
+          )}
+          {!correcting && (inv.status === 'issued' || inv.status === 'paid') && (
             <TouchableOpacity style={styles.secondary} onPress={togglePaid} disabled={busy}>
               <Text style={styles.secondaryText}>{inv.status === 'paid' ? 'OZNAČIT NEZAPLACENO' : 'OZNAČIT ZAPLACENO'}</Text>
             </TouchableOpacity>
           )}
-          {inv.id !== null && inv.status !== 'cancelled' && (
+          {!correcting && inv.id !== null && inv.status !== 'cancelled' && (
             <TouchableOpacity style={styles.danger} onPress={remove} disabled={busy}>
               <Text style={styles.dangerText}>{draft ? 'Smazat koncept' : 'Zrušit fakturu'}</Text>
             </TouchableOpacity>
@@ -647,7 +787,11 @@ export default function InvoiceEditScreen() {
 
       <PdfPreview
         html={previewHtml}
-        title={previewDoc?.status === 'draft' ? 'KONCEPT FAKTURY' : `FAKTURA ${previewDoc?.number ?? ''}`}
+        title={
+          previewDoc?.status === 'draft'
+            ? 'KONCEPT FAKTURY'
+            : `${correcting ? 'OPRAVA' : 'FAKTURA'} ${previewDoc?.number ?? ''}${previewVersion && versions.length > 1 ? ` · VERZE ${previewVersion.version}` : ''}`
+        }
         busy={previewBusy}
         options={
           previewDoc && hasWorkLog(previewDoc)
@@ -664,10 +808,12 @@ export default function InvoiceEditScreen() {
             ? []
             : previewDoc.status === 'draft'
               ? [
-                  { label: 'Sdílet koncept', onPress: () => sharePreviewed(previewDoc, withNotes) },
+                  { label: 'Sdílet koncept', onPress: () => sharePreviewed(previewDoc, withNotes, null) },
                   { label: 'VYSTAVIT', onPress: issue, primary: true },
                 ]
-              : [{ label: 'SDÍLET', onPress: () => sharePreviewed(previewDoc, withNotes), primary: true }]
+              : correcting
+                ? [{ label: 'ULOŽIT OPRAVU', onPress: saveCorrection, primary: true }]
+                : [{ label: 'SDÍLET', onPress: () => sharePreviewed(previewDoc, withNotes, previewVersion), primary: true }]
         }
         onClose={closePreview}
       />

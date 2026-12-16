@@ -306,6 +306,18 @@ export interface Invoice {
   carries: InvoiceCarry[]; // převzaté zbytky dřívějších faktur
 }
 
+// Verze vystavené faktury (migrace v12): 1 = vystavení, další = opravy.
+export interface InvoiceVersion {
+  id: number;
+  invoiceId: number;
+  version: number;
+  kind: 'issued' | 'corrected';
+  createdAt: string; // ISO
+  issueDate: string; // YYYY-MM-DD
+  totalKc: number;
+  hasPdf: boolean;
+}
+
 // Pracovník / řidič (etapy 5-7, doplněk "práce mimo moje pobyty").
 export interface Person {
   id: number;

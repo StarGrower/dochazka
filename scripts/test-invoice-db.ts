@@ -18,6 +18,7 @@ const orders = require('../lib/orders') as typeof import('../lib/orders');
 const invoices = require('../lib/invoices') as typeof import('../lib/invoices');
 const { invoiceHtml } = require('../lib/invoiceReport') as typeof import('../lib/invoiceReport');
 const { todayIso } = require('../lib/format') as typeof import('../lib/format');
+const { versionLabel } = require('../lib/invoiceFiles') as typeof import('../lib/invoiceFiles');
 const { addDaysIso } = require('../lib/invoiceCalc') as typeof import('../lib/invoiceCalc');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -109,6 +110,57 @@ async function main() {
       assert.doesNotMatch(html(issued), /class="wm"/);
       await assert.rejects(invoices.saveInvoice(issued), /nemění/);
     }],
+    ['oprava: číslo zůstane, nová verze, starší se snímkem zůstane, Nevyfakturováno i podklad se přepočítá', async () => {
+      const inv = (await invoices.listInvoices()).find((i) => i.number === `${Y}001`)!;
+      const before = (await invoices.getInvoice(inv.id!))!;
+      const [v1] = await invoices.listInvoiceVersions(before.id!);
+      assert.equal(v1.version, 1);
+      const pdf = new Uint8Array([37, 80, 68, 70, 0, 255]);
+      await invoices.setVersionPdf(v1.id, pdf);
+      await db.updateSettings({ profileAddress: 'Nová 5, 111 11 Obec' });
+      const edited = await invoices.startCorrection(before);
+      assert.equal(edited.supplier.address, 'Nová 5, 111 11 Obec');
+      await assert.rejects(invoices.correctInvoice(withHours(edited, 19)), /zbytkem hodin/);
+      assert.equal((await invoices.listInvoiceVersions(before.id!)).length, 1);
+      const changed: Invoice = { ...withHours(edited, 19), number: '999', issueDate: '2026-12-16', dueDays: 10, client: { name: 'Jiný', address: '', ico: '', dic: '' }, clientId: null, payment: 'cash', withWorkLog: false };
+      const fixed = await invoices.correctInvoice(changed, 'carry');
+      assert.equal(fixed.number, `${Y}001`);
+      assert.equal(fixed.dueDate, '2026-12-26');
+      assert.equal(fixed.totalKc, 6650);
+      assert.equal(fixed.client!.name, 'Jiný');
+      assert.equal(fixed.withWorkLog, false);
+      assert.equal(fixed.payment, 'cash');
+      assert.equal(fixed.remainder!.hours, 1.5);
+      assert.equal(await unbilled(), 525);
+      assert.equal((await orders.listInvoiceBatches(orderId)).find((b) => b.id === fixed.invoiceBatchId)!.totalKc, 6650);
+      const versions = await invoices.listInvoiceVersions(before.id!);
+      assert.deepEqual(versions.map((v) => [v.version, v.kind, v.totalKc, v.hasPdf]), [[1, 'issued', 6300, true], [2, 'corrected', 6650, false]]);
+      assert.equal(versionLabel(versions[0]), `Verze 1 – vystaveno ${Number(todayIso().slice(8))}. ${Number(todayIso().slice(5, 7))}. ${Y}`);
+      assert.match(versionLabel(versions[1]), /^Verze 2 – opraveno /);
+      // starší verze beze změny - snímek i PDF
+      const old = (await invoices.getVersionInvoice(v1.id))!;
+      assert.equal(old.totalKc, 6300);
+      assert.equal(old.client!.name, 'Odběratel s.r.o.');
+      assert.equal(html(old), html(before));
+      await invoices.setVersionPdf(v1.id, new Uint8Array([1]));
+      assert.deepEqual([...(await invoices.getVersionPdf(v1.id))!], [...pdf]);
+      assert.deepEqual(await invoices.versionsWithoutPdf(), [versions[1].id]);
+      // zpátky na 18 h -> zbytek 2,5 h
+      await invoices.correctInvoice(withHours(fixed, 18), 'carry');
+      assert.equal(await unbilled(), 875);
+    }],
+    ['oprava zaplacené: zůstane zaplacená; koncept a zrušenou opravit nejde', async () => {
+      const inv = (await invoices.getInvoice((await invoices.listInvoices()).find((i) => i.number === `${Y}001`)!.id!))!;
+      await invoices.setInvoicePaid(inv, true);
+      const paid = await invoices.correctInvoice({ ...inv, dueDays: 14 });
+      assert.equal(paid.status, 'paid');
+      assert.ok(paid.paidAt);
+      assert.equal(paid.remainder!.hours, 2.5);
+      await invoices.setInvoicePaid(paid, false);
+      const draftId = await invoices.saveInvoice(await invoices.newInvoice(null));
+      await assert.rejects(invoices.correctInvoice((await invoices.getInvoice(draftId))!), /Koncept/);
+      await invoices.deleteDraft((await invoices.getInvoice(draftId))!);
+    }],
     ['příští faktura ze zakázky předvyplní zbytek a převezme ho', async () => {
       await addWork('2026-10-27', 4);
       const next = await invoices.newInvoice(orderId);
@@ -123,6 +175,10 @@ async function main() {
       assert.match(html(issued), /Navíc fakturováno 2,5 h dříve nevyfakturované práce/);
       assert.equal(await unbilled(), 0);
       assert.equal((await invoices.newInvoice(orderId)).carries.length, 0);
+      // zbytek už je na další faktuře -> hodiny první faktury změnit nejde, zbytek ano
+      const first = (await invoices.getInvoice((await invoices.listInvoices()).find((i) => i.number === `${Y}001`)!.id!))!;
+      await assert.rejects(invoices.correctInvoice(withHours(first, 20), 'carry'), /už je na faktuře č\. \d+002/);
+      assert.equal((await invoices.correctInvoice({ ...first, dueDays: 21 })).dueDays, 21);
     }],
     ['zbytek odepsat (sleva): Nevyfakturováno 0, volba uložená u faktury', async () => {
       await addWork('2026-10-28', 4);
@@ -141,6 +197,9 @@ async function main() {
       assert.ok(cancelled.cancelledAt);
       assert.ok((await invoices.listInvoices()).some((i) => i.id === second.id && i.status === 'cancelled'));
       assert.match(html(cancelled), /<span>ZRUŠENO<\/span>/);
+      const [version] = await invoices.listInvoiceVersions(second.id!);
+      assert.match(html((await invoices.getVersionInvoice(version.id))!), /<span>ZRUŠENO<\/span>/);
+      await assert.rejects(invoices.correctInvoice(cancelled), /Zrušená/);
       assert.equal(await unbilled(), 1400 + 875);
       assert.equal((await invoices.newInvoice(orderId)).carries.length, 1);
       await invoices.setInvoicePaid(cancelled, true);

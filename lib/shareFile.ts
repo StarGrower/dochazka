@@ -17,11 +17,21 @@ export function safeFileName(name: string): string {
     .slice(0, 60);
 }
 
-export async function sharePdfFromHtml(html: string, baseName: string, dialogTitle: string, page: PdfPage = A4_REPORT): Promise<void> {
+// PDF do dočasné složky pod daným názvem (i s příponou).
+export async function pdfFileFromHtml(html: string, fileName: string, page: PdfPage): Promise<File> {
   const printed = await Print.printToFileAsync({ html: printableHtml(html, page), ...page });
-  const target = new File(Paths.cache, `${safeFileName(baseName)}.pdf`);
+  const target = new File(Paths.cache, fileName);
   if (target.exists) target.delete();
   await new File(printed.uri).move(target);
+  return target;
+}
+
+export async function sharePdf(file: File, dialogTitle: string): Promise<void> {
+  await Sharing.shareAsync(file.uri, { mimeType: 'application/pdf', dialogTitle });
+}
+
+export async function sharePdfFromHtml(html: string, baseName: string, dialogTitle: string, page: PdfPage = A4_REPORT): Promise<void> {
+  const target = await pdfFileFromHtml(html, `${safeFileName(baseName)}.pdf`, page);
   await Sharing.shareAsync(target.uri, { mimeType: 'application/pdf', dialogTitle });
 }
 

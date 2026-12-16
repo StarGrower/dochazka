@@ -12,6 +12,10 @@
 //   vyfakturované. Fakturuje-li se méně hodin, než je odpracováno, zbytek
 //   se buď nechá k fakturaci později (zůstane v Nevyfakturováno, příští
 //   faktura ho předvyplní), nebo odepíše (sleva); volba se uloží k faktuře.
+// - OPRAVA vystavené faktury (correctInvoice): mění vše kromě čísla a výpisu
+//   prací; každé uložení = nová verze (invoice_versions) se snímkem a PDF,
+//   starší verze zůstávají v historii. Platí poslední - sloupce v `invoices`
+//   a částka podkladu zakázky jsou vždy z ní.
 // - Zrušená faktura zůstává v seznamu (stav "Zrušená", PDF s nápisem
 //   ZRUŠENO) a její číslo se nikdy znovu nepoužije.
 // - Faktura nese snímek dodavatele, odběratele, položek a výpisu prací -
@@ -49,6 +53,7 @@ import type {
   InvoiceRemainder,
   InvoiceStatus,
   InvoiceSupplier,
+  InvoiceVersion,
   Order,
   RemainderMode,
   WorkLogNote,
@@ -331,13 +336,19 @@ export async function openDraft(inv: Invoice): Promise<Invoice> {
   return refreshDraft({ ...inv, ...issueDates(todayIso(), inv.dueDays) });
 }
 
+// Prázdné řádky se neukládají, čísla na 2 desetinná místa.
+const cleanItems = (items: InvoiceItem[]): InvoiceItem[] =>
+  items
+    .filter((i) => i.name.trim() || i.quantity !== 0 || i.unitPriceKc !== 0)
+    .map((i) => ({ name: i.name.trim(), description: i.description.trim(), quantity: round2(i.quantity), unit: i.unit, unitPriceKc: round2(i.unitPriceKc) }));
+
 // --- uložení konceptu ---
 
 export async function saveInvoice(inv: Invoice): Promise<number> {
   if (inv.status !== 'draft') throw new Error('Vystavená faktura se už nemění.');
   if (!(inv.dueDays >= 0)) throw new Error('Splatnost nesmí být před datem vystavení.');
   const db = await getDb();
-  const items = inv.items.filter((i) => i.name.trim() || i.quantity !== 0 || i.unitPriceKc !== 0);
+  const items = cleanItems(inv.items);
   const total = invoiceTotal(items);
   const params = [
     inv.number, inv.numberManual ? 1 : 0, inv.orderId, inv.orderName, inv.clientId, JSON.stringify(inv.client), JSON.stringify(inv.supplier), inv.issueDate,
@@ -365,7 +376,7 @@ export async function saveInvoice(inv: Invoice): Promise<number> {
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       await txn.runAsync('INSERT INTO invoice_items (invoice_id, sort_order, name, description, quantity, unit, unit_price_kc) VALUES (?, ?, ?, ?, ?, ?, ?)', [
-        id, i, it.name.trim(), it.description.trim(), round2(it.quantity), it.unit, round2(it.unitPriceKc),
+        id, i, it.name, it.description, it.quantity, it.unit, it.unitPriceKc,
       ]);
     }
   });
@@ -416,7 +427,148 @@ export async function issueInvoice(inv: Invoice, remainderMode: RemainderMode | 
       [now, batchId, remainder ? remainderMode : null, remainder?.hours ?? null, remainder?.rateKc ?? null, remainder?.work ?? null, id]
     );
   });
-  return (await getInvoice(id)) as Invoice;
+  const issued = (await getInvoice(id)) as Invoice;
+  await ensureFirstVersion(issued);
+  return issued;
+}
+
+// --- verze a oprava vystavené faktury ---
+
+const INSERT_VERSION = 'INSERT INTO invoice_versions (invoice_id, version, kind, created_at, number, issue_date, total_kc, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
+const versionParams = (inv: Invoice, version: number, kind: InvoiceVersion['kind'], createdAt: string) => [
+  inv.id, version, kind, createdAt, inv.number, inv.issueDate, inv.totalKc, JSON.stringify({ ...inv, status: 'issued', paidAt: null, cancelledAt: null }),
+];
+
+// Verze 1 = stav při vystavení. Faktury vystavené před migrací v12 ji
+// dostanou při prvním otevření (do té doby se nedaly změnit, takže
+// současný stav je ten vystavený).
+export async function ensureFirstVersion(inv: Invoice): Promise<void> {
+  if (inv.id === null || inv.status === 'draft') return;
+  const db = await getDb();
+  await db.runAsync(INSERT_VERSION.replace('INSERT', 'INSERT OR IGNORE'), versionParams(inv, 1, 'issued', inv.issuedAt ?? new Date().toISOString()));
+}
+
+export async function listInvoiceVersions(invoiceId: number): Promise<InvoiceVersion[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<Omit<InvoiceVersion, 'hasPdf'> & { hasPdf: number }>(
+    `SELECT id, invoice_id as invoiceId, version, kind, created_at as createdAt, issue_date as issueDate, total_kc as totalKc, pdf IS NOT NULL as hasPdf
+     FROM invoice_versions WHERE invoice_id = ? ORDER BY version`,
+    [invoiceId]
+  );
+  return rows.map((r) => ({ ...r, hasPdf: r.hasPdf === 1 }));
+}
+
+// Faktura tak, jak v té verzi byla (zrušená má i na starších verzích ZRUŠENO).
+export async function getVersionInvoice(versionId: number): Promise<Invoice | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ snapshot_json: string; status: InvoiceStatus }>(
+    'SELECT v.snapshot_json, i.status FROM invoice_versions v JOIN invoices i ON i.id = v.invoice_id WHERE v.id = ?',
+    [versionId]
+  );
+  const snapshot = parseJson<Invoice | null>(row?.snapshot_json ?? null, null);
+  return snapshot && row?.status === 'cancelled' ? { ...snapshot, status: 'cancelled' } : snapshot;
+}
+
+export async function getVersionPdf(versionId: number): Promise<Uint8Array | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ pdf: Uint8Array | null }>('SELECT pdf FROM invoice_versions WHERE id = ?', [versionId]);
+  return row?.pdf ?? null;
+}
+
+// PDF verze se uloží jednou a už se nepřepisuje.
+export async function setVersionPdf(versionId: number, pdf: Uint8Array): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE invoice_versions SET pdf = ? WHERE id = ? AND pdf IS NULL', [pdf, versionId]);
+}
+
+// Faktury bez první verze (vystavené před migrací v12) a verze bez PDF.
+export async function versionsWithoutPdf(): Promise<number[]> {
+  const db = await getDb();
+  const missing = await db.getAllAsync<{ id: number }>(
+    "SELECT id FROM invoices WHERE status != 'draft' AND is_deleted = 0 AND NOT EXISTS (SELECT 1 FROM invoice_versions v WHERE v.invoice_id = invoices.id)"
+  );
+  for (const m of missing) {
+    const inv = await getInvoice(m.id);
+    if (inv) await ensureFirstVersion(inv);
+  }
+  return (await db.getAllAsync<{ id: number }>('SELECT id FROM invoice_versions WHERE pdf IS NULL ORDER BY id')).map((r) => r.id);
+}
+
+// Začátek opravy: dodavatel podle současného Nastavení (oprava bývá právě
+// kvůli chybějícímu účtu nebo adrese); číslo a výpis prací zůstávají.
+export async function startCorrection(inv: Invoice): Promise<Invoice> {
+  return { ...inv, supplier: supplierFromSettings(await getSettings()) };
+}
+
+// Zbytek hodin po opravě. `ask` = hodiny na faktuře se změnily, je potřeba
+// znovu zvolit, co se zbytkem.
+export async function correctionRemainder(inv: Invoice): Promise<{ remainder: Omit<InvoiceRemainder, 'mode'> | null; ask: boolean }> {
+  const before = inv.id !== null ? await getInvoice(inv.id) : null;
+  if (!before || before.orderId === null) return { remainder: null, ask: false };
+  const remainder = remainderFor(inv.items, before.workLog, before.carries);
+  return { remainder, ask: remainder !== null && remainder.hours !== before.remainder?.hours };
+}
+
+export async function correctInvoice(inv: Invoice, remainderMode: RemainderMode | null = null): Promise<Invoice> {
+  const before = inv.id !== null ? await getInvoice(inv.id) : null;
+  if (!before || before.id === null) throw new Error('Faktura nenalezena.');
+  if (before.status === 'draft') throw new Error('Koncept se neopravuje, jen upravuje.');
+  if (before.status === 'cancelled') throw new Error('Zrušená faktura se opravit nedá.');
+  const items = cleanItems(inv.items);
+  if (!items.some((i) => i.name)) throw new Error('Faktura nemá žádnou položku.');
+  if (!inv.client?.name.trim()) throw new Error('Vyber odběratele faktury.');
+  if (!(inv.dueDays >= 0)) throw new Error('Splatnost nesmí být před datem vystavení.');
+
+  const db = await getDb();
+  const { remainder, ask } = await correctionRemainder({ ...inv, items });
+  if (ask && !remainderMode) throw new Error('Chybí volba, co se zbytkem hodin.');
+  const mode = remainder ? (ask ? remainderMode : (before.remainder?.mode ?? null)) : null;
+  const nextRemainder: InvoiceRemainder | null = remainder && mode ? { ...remainder, mode } : null;
+  // Zbytek už převzala další faktura -> hodiny tady změnit nejde (jinak by
+  // se tatáž práce fakturovala dvakrát nebo vůbec).
+  const taken = await db.getFirstAsync<{ number: string }>(
+    'SELECT c.number FROM invoices i JOIN invoices c ON c.id = i.remainder_consumed_by WHERE i.id = ?',
+    [before.id]
+  );
+  if (taken && nextRemainder?.hours !== before.remainder?.hours) {
+    throw new Error(`Zbytek hodin z téhle faktury už je na faktuře č. ${taken.number}. Nech stejný počet hodin, nebo nejdřív zruš fakturu č. ${taken.number}.`);
+  }
+
+  await ensureFirstVersion(before);
+  const now = new Date().toISOString();
+  const next: Invoice = {
+    ...before,
+    clientId: inv.clientId,
+    client: inv.client,
+    supplier: inv.supplier,
+    ...issueDates(inv.issueDate, inv.dueDays),
+    payment: inv.payment,
+    withWorkLog: inv.withWorkLog,
+    items,
+    totalKc: invoiceTotal(items),
+    remainder: nextRemainder,
+  };
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.runAsync(
+      `UPDATE invoices SET client_id = ?, client_json = ?, supplier_json = ?, issue_date = ?, due_days = ?, due_date = ?, payment = ?, with_work_log = ?, total_kc = ?,
+         remainder_mode = ?, remainder_hours = ?, remainder_rate_kc = ?, remainder_work = ?, updated_at = ? WHERE id = ?`,
+      [
+        next.clientId, JSON.stringify(next.client), JSON.stringify(next.supplier), next.issueDate, next.dueDays, next.dueDate, next.payment, next.withWorkLog ? 1 : 0, next.totalKc,
+        nextRemainder?.mode ?? null, nextRemainder?.hours ?? null, nextRemainder?.rateKc ?? null, nextRemainder?.work ?? null, now, next.id,
+      ]
+    );
+    await txn.runAsync('DELETE FROM invoice_items WHERE invoice_id = ?', [next.id]);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      await txn.runAsync('INSERT INTO invoice_items (invoice_id, sort_order, name, description, quantity, unit, unit_price_kc) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        next.id, i, it.name, it.description, it.quantity, it.unit, it.unitPriceKc,
+      ]);
+    }
+    if (next.invoiceBatchId !== null) await txn.runAsync('UPDATE invoice_batches SET total_kc = ? WHERE id = ?', [next.totalKc, next.invoiceBatchId]);
+    const last = await txn.getFirstAsync<{ v: number }>('SELECT MAX(version) as v FROM invoice_versions WHERE invoice_id = ?', [next.id]);
+    await txn.runAsync(INSERT_VERSION, versionParams(next, (last?.v ?? 1) + 1, 'corrected', now));
+  });
+  return (await getInvoice(before.id)) as Invoice;
 }
 
 export async function setInvoicePaid(inv: Invoice, paid: boolean): Promise<void> {
