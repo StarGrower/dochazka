@@ -43,6 +43,17 @@ export function daysBetweenIso(from: string, to: string): number {
   return Math.round((utc(to) - utc(from)) / 86400000);
 }
 
+// Datum vystavení a z něj splatnost (počet dní zůstává).
+export function issueDates(issueDate: string, dueDays: number): { issueDate: string; dueDays: number; dueDate: string } {
+  return { issueDate, dueDays, dueDate: addDaysIso(issueDate, dueDays) };
+}
+
+// Otázka před vystavením / uložením opravy, když datum vystavení není
+// dnešek; null = sedí, neptat se.
+export function issueDateQuestion(issueDate: string, today: string): string | null {
+  return issueDate === today ? null : `Datum vystavení je ${czDate(issueDate)}, dnes je ${czDate(today)}.`;
+}
+
 // "1. 2. 2026" -> "2026-02-01"; null = neplatné datum.
 export function parseCzDate(text: string): string | null {
   const m = /^\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})\s*$/.exec(text);

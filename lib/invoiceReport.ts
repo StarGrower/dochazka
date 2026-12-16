@@ -134,6 +134,7 @@ export const hasWorkLog = (inv: Pick<Invoice, 'workLog' | 'orderId'>) => inv.ord
 export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const no = esc(inv.number || '—');
   const total = inv.totalKc;
+  const due = czDate(inv.dueDate); // horní pruh i platební údaje
   const bank = inv.payment === 'transfer';
   const iban = bank ? inv.supplier.iban : null;
   const showLog = inv.withWorkLog && hasWorkLog(inv);
@@ -191,7 +192,7 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
     `<dt>Forma úhrady</dt><dd>${bank ? 'Převodem' : 'Hotově'}</dd>`,
     bank ? `<dt>Variabilní symbol</dt><dd>${no}</dd>` : '',
     `<dt>Částka</dt><dd>${kc2(total)}</dd>`,
-    `<dt>Splatnost</dt><dd>${czDate(inv.dueDate)}</dd>`,
+    `<dt>Splatnost</dt><dd>${due}</dd>`,
   ].join('');
   const tail = `
   <div class="sum"><div><span>Celkem k úhradě</span><b>${kcInvoice(total)}</b></div></div>
@@ -214,7 +215,7 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   </div>
   <div class="dates">
     <div><span>Datum vystavení</span><b>${czDate(inv.issueDate)}</b></div>
-    <div><span>Datum splatnosti</span><b>${czDate(inv.dueDate)}</b></div>
+    <div><span>Datum splatnosti</span><b>${due}</b></div>
     <div><span>Forma úhrady</span><b>${bank ? 'Převodem' : 'Hotově'}</b></div>
     <div><span>Variabilní symbol</span><b>${no}</b></div>
   </div>`

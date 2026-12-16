@@ -17,6 +17,8 @@ const db = require('../lib/db') as typeof import('../lib/db');
 const orders = require('../lib/orders') as typeof import('../lib/orders');
 const invoices = require('../lib/invoices') as typeof import('../lib/invoices');
 const { invoiceHtml } = require('../lib/invoiceReport') as typeof import('../lib/invoiceReport');
+const { todayIso } = require('../lib/format') as typeof import('../lib/format');
+const { addDaysIso } = require('../lib/invoiceCalc') as typeof import('../lib/invoiceCalc');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 import type { Invoice } from '../lib/types';
@@ -77,6 +79,17 @@ async function main() {
       assert.equal(await invoices.invoiceNumberTaken(draft.number), false);
       assert.match(html(saved), /<div class="wm"[^>]*><span>KONCEPT<\/span>/);
       assert.equal(await invoices.suggestInvoiceNumber(draft.issueDate), `${Y}001`);
+    }],
+    ['otevření konceptu předvyplní dnešek, počet dní splatnosti zůstane', async () => {
+      const id = (await invoices.findDraftForOrder(orderId))!;
+      const saved = (await invoices.getInvoice(id))!;
+      assert.equal(saved.dueDays, 7);
+      await invoices.saveInvoice({ ...saved, issueDate: '2026-01-05', dueDays: 10 });
+      const opened = await invoices.openDraft((await invoices.getInvoice(id))!);
+      assert.equal(opened.issueDate, todayIso());
+      assert.equal(opened.dueDays, 10);
+      assert.equal(opened.dueDate, addDaysIso(todayIso(), 10));
+      await invoices.saveInvoice({ ...opened, dueDays: 7 });
     }],
     ['vystavení s nižšími hodinami bez volby zbytku neprojde', async () => {
       const draft = (await invoices.getInvoice((await invoices.findDraftForOrder(orderId))!))!;

@@ -469,7 +469,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   profilePhone: '',
   profileEmail: '',
   bankAccount: '',
-  defaultDueDays: 14,
+  defaultDueDays: 7,
   vatPayer: false,
   registryText: 'Fyzická osoba zapsaná v živnostenském rejstříku.',
   routeTrackingEnabled: true,

@@ -15,6 +15,8 @@ import {
   daysBetweenIso,
   hoursMismatch,
   invoiceTotal,
+  issueDateQuestion,
+  issueDates,
   isValidInvoiceNumber,
   itemsFromWork,
   nextInvoiceNumber,
@@ -28,7 +30,7 @@ import {
 import { addressLines, invoiceHtml, invoicePageCount, kc2, kcInvoice, paginate } from '../lib/invoiceReport';
 import { dayNoteText } from '../lib/orderStats';
 import { buildSpayd, invoiceSpayd, qrSvg, spaydText } from '../lib/spayd';
-import type { Invoice } from '../lib/types';
+import { DEFAULT_SETTINGS, type Invoice } from '../lib/types';
 
 // Faktura jako v předloze: zakázka Veselá, ruční práce 20,5 h × 350 Kč.
 const WORK: WorkSource[] = [
@@ -356,6 +358,15 @@ const tests: Array<[string, () => void]> = [
     assert.equal(addDaysIso('2026-11-02', 14), '2026-11-16');
     const inv = sampleInvoice({ dueDays: 10, dueDate: '2026-11-07' });
     assert.match(invoiceHtml(inv, { mode: 'print' }), /7\. 11\. 2026/);
+  }],
+  ['datum vystavení: dotaz když není dnešek, splatnost se přepočítá a v PDF je dvakrát stejná', () => {
+    assert.equal(issueDateQuestion('2026-11-22', '2026-12-16'), 'Datum vystavení je 22. 11. 2026, dnes je 16. 12. 2026.');
+    assert.equal(issueDateQuestion('2026-12-16', '2026-12-16'), null);
+    assert.deepEqual(issueDates('2026-12-16', 7), { issueDate: '2026-12-16', dueDays: 7, dueDate: '2026-12-23' });
+    assert.equal(DEFAULT_SETTINGS.defaultDueDays, 7);
+    const html = invoiceHtml(sampleInvoice(issueDates('2026-12-16', 7)), { mode: 'print' });
+    assert.match(html, /<span>Datum splatnosti<\/span><b>23\. 12\. 2026<\/b>/);
+    assert.match(html, /<dt>Splatnost<\/dt><dd>23\. 12\. 2026<\/dd>/);
   }],
   ['stránkování: součty na poslední straně, jinak strana navíc', () => {
     assert.deepEqual(paginate([1, 1, 1], () => 10, 25, 25, 0).map((p) => p.length), [2, 1]);

@@ -21,7 +21,8 @@ import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
-import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
+import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
+import { todayIso } from '@/lib/format';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
 import { hasWorkLog, invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
 import {
@@ -33,8 +34,8 @@ import {
   invoiceNumberTaken,
   issueInvoice,
   newInvoice,
+  openDraft,
   prepareIssue,
-  refreshDraft,
   saveInvoice,
   setInvoicePaid,
   suggestInvoiceNumber,
@@ -81,7 +82,7 @@ export default function InvoiceEditScreen() {
         router.back();
         return;
       }
-      if (loaded.id !== null) loaded = await refreshDraft(loaded);
+      if (loaded.id !== null) loaded = await openDraft(loaded);
       setInv(loaded);
       setRows(loaded.items.map(itemToRow));
       setIssueText(czDate(loaded.issueDate));
@@ -268,20 +269,51 @@ export default function InvoiceEditScreen() {
     }
   };
 
-  // Vystavení: (zbytek hodin?) -> potvrzení -> vystavit -> nabídnout sdílení.
-  const issue = async () => {
+  // Datum vystavení není dnešek -> aktualizovat / nechat (např. oprava kvůli
+  // zákazníkovi bez posunu splatnosti) / zpět.
+  const askIssueDate = (next: (dates: ReturnType<typeof issueDates>) => void) => {
+    const question = issueDateQuestion(inv.issueDate, todayIso());
+    const keep = issueDates(inv.issueDate, inv.dueDays);
+    if (!question) {
+      next(keep);
+      return;
+    }
+    Alert.alert('Datum vystavení', question, [
+      {
+        text: 'Aktualizovat na dnešek',
+        onPress: () => {
+          const dates = issueDates(todayIso(), inv.dueDays);
+          update(dates);
+          setIssueText(czDate(dates.issueDate));
+          next(dates);
+        },
+      },
+      { text: 'Ponechat původní data', onPress: () => next(keep) },
+      { text: 'Zpět', style: 'cancel' },
+    ]);
+  };
+
+  // Vystavení: datum? -> (zbytek hodin?) -> potvrzení -> vystavit -> nabídnout sdílení.
+  const issue = () => {
     if (!validate(true)) return;
     closePreview();
+    askIssueDate((dates) => {
+      issueWith(dates).catch((err) => Alert.alert('Faktura se nevystavila', err instanceof Error ? err.message : String(err)));
+    });
+  };
+
+  const issueWith = async (dates: ReturnType<typeof issueDates>) => {
     const party = newClient && newClient.name.trim() ? newClient : inv.client;
-    const { invoice: ready, remainder } = await prepareIssue({ ...current(), client: party });
+    const { invoice: ready, remainder } = await prepareIssue({ ...current(), ...dates, client: party });
     const amount = kcInvoice(invoiceTotal(ready.items));
 
     const go = async (mode: RemainderMode | null) => {
       setBusy(true);
       try {
         const base = await withClient();
-        const issued = await issueInvoice({ ...base, items: ready.items }, mode);
+        const issued = await issueInvoice({ ...base, ...dates, items: ready.items }, mode);
         setInv(issued);
+        setIssueText(czDate(issued.issueDate));
         Alert.alert(`Faktura č. ${issued.number} je vystavená`, 'Poslat PDF odběrateli?', [
           { text: 'Později', style: 'cancel' },
           { text: 'Náhled a sdílet', onPress: () => showPreview(issued) },

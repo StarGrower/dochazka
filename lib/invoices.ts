@@ -19,12 +19,13 @@
 
 import { ibanFromSetting } from './bankAccount';
 import { getDayNotesBetween, getDb, getSettings } from './db';
-import { toIsoDate } from './format';
+import { todayIso, toIsoDate } from './format';
 import {
   addDaysIso,
   buildWorkLog,
   carryItem,
   invoiceTotal,
+  issueDates,
   isValidInvoiceNumber,
   itemsFromWork,
   nextInvoiceNumber,
@@ -268,7 +269,7 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
 
 export async function newInvoice(orderId: number | null): Promise<Invoice> {
   const settings = await getSettings();
-  const issueDate = toIsoDate(new Date());
+  const issueDate = todayIso();
   const dueDays = settings.defaultDueDays;
   const work = orderId !== null ? await orderWorkForInvoice(orderId) : null;
   const carries = work ? await pendingCarries(work.order.id) : [];
@@ -321,6 +322,13 @@ export async function refreshDraft(inv: Invoice): Promise<Invoice> {
     orderName: work?.order.name ?? inv.orderName,
     carries: await pendingCarries(inv.orderId),
   };
+}
+
+// Otevření (nebo sdílení) uloženého konceptu: datum vystavení = DNEŠEK, ne
+// den, kdy koncept vznikl; počet dní splatnosti zůstane.
+export async function openDraft(inv: Invoice): Promise<Invoice> {
+  if (inv.status !== 'draft') return inv;
+  return refreshDraft({ ...inv, ...issueDates(todayIso(), inv.dueDays) });
 }
 
 // --- uložení konceptu ---

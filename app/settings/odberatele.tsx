@@ -12,7 +12,7 @@ import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { czIban, formatCzAccount, formatIban, parseCzAccount } from '@/lib/bankAccount';
 import { getSettings, updateSettings } from '@/lib/db';
-import type { AppSettings } from '@/lib/types';
+import { DEFAULT_SETTINGS, type AppSettings } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type ProfileField = 'profileName' | 'profileIco' | 'profileDic' | 'profileAddress' | 'profilePhone' | 'profileEmail';
@@ -81,7 +81,7 @@ export default function MojeUdajeScreen() {
 
   const saveDueDays = async (text: string) => {
     const n = Math.round(Number(text));
-    const days = text !== '' && Number.isFinite(n) && n >= 0 && n <= 365 ? n : 14;
+    const days = text !== '' && Number.isFinite(n) && n >= 0 && n <= 365 ? n : DEFAULT_SETTINGS.defaultDueDays;
     setValues((v) => (v ? { ...v, dueDays: String(days) } : v));
     await updateSettings({ defaultDueDays: days });
   };
