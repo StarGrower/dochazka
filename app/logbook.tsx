@@ -35,6 +35,7 @@ import {
 import { logbookSummary } from '@/lib/logbookCalc';
 import { logbookHtml, logbookXlsx } from '@/lib/logbookReport';
 import { listMachines, type MachineCard } from '@/lib/machines';
+import { A4_LANDSCAPE } from '@/lib/pdfPage';
 import { safeFileName, shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
 import type { AppSettings, Person } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
@@ -283,7 +284,7 @@ export default function LogbookScreen() {
         settings: { ...settings, logbookAllowanceKcPerKm: allowance },
       };
       const base = safeFileName(`Kniha-jizd-${vehicleLabel}-${mode === 'month' ? monthKey : mode === 'year' ? year : 'vse'}`);
-      if (format === 'pdf') await sharePdfFromHtml(logbookHtml(input), base, 'Kniha jízd');
+      if (format === 'pdf') await sharePdfFromHtml(logbookHtml(input), base, 'Kniha jízd', A4_LANDSCAPE);
       else await shareBytes(logbookXlsx(input), `${base}.xlsx`, XLSX_MIME, 'Kniha jízd');
       setExportOpen(false);
       setSettings(await getSettings());

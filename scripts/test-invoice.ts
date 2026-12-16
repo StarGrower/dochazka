@@ -28,6 +28,7 @@ import {
   type WorkSource,
 } from '../lib/invoiceCalc';
 import { addressLines, invoiceHtml, invoicePageCount, kc2, kcInvoice, paginate } from '../lib/invoiceReport';
+import { A4_NO_MARGINS, A4_REPORT, printableHtml } from '../lib/pdfPage';
 import { dayNoteText } from '../lib/orderStats';
 import { buildSpayd, invoiceSpayd, qrSvg, spaydText } from '../lib/spayd';
 import { DEFAULT_SETTINGS, type Invoice } from '../lib/types';
@@ -367,6 +368,13 @@ const tests: Array<[string, () => void]> = [
     const html = invoiceHtml(sampleInvoice(issueDates('2026-12-16', 7)), { mode: 'print' });
     assert.match(html, /<span>Datum splatnosti<\/span><b>23\. 12\. 2026<\/b>/);
     assert.match(html, /<dt>Splatnost<\/dt><dd>23\. 12\. 2026<\/dd>/);
+  }],
+  ['PDF: stránka má plnou šířku A4 (794 px), bez zmenšení v HTML; výkazy mají okraje papíru', () => {
+    const html = invoiceHtml(sampleInvoice(), { mode: 'print' });
+    assert.match(html, /\.page\{width:794px;height:1122px/);
+    assert.doesNotMatch(html, /zoom|<script/);
+    assert.equal(printableHtml(html, A4_NO_MARGINS), html);
+    assert.match(printableHtml('<html><head></head><body>x</body></html>', A4_REPORT), /body\{margin:0!important\}<\/style><\/head>/);
   }],
   ['stránkování: součty na poslední straně, jinak strana navíc', () => {
     assert.deepEqual(paginate([1, 1, 1], () => 10, 25, 25, 0).map((p) => p.length), [2, 1]);

@@ -55,3 +55,6 @@ dochazka-ladici-denik*.txt
 /*@1x.png
 /*@2x.png
 /*@3x.png
+
+# výstup scripts/pdf-check
+pdf-check-out/

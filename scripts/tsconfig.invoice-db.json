@@ -13,5 +13,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "files": ["test-invoice-db.ts"]
+  "files": ["test-invoice-db.ts", "pdf-check/generate.ts"]
 }

@@ -5,9 +5,9 @@
 // NETRIVIÁLNÍ ROZHODNUTÍ - stránky se skládají RUČNĚ (ne zalomením
 // prohlížeče), aby šlo napsat "Strana X z Y" a opakovat záhlaví: každá
 // strana je pevný blok 794 × 1122 px (A4 v rozměrech předlohy), řádky se
-// rozdělí podle odhadu výšky (text v buňkách výpisu se nezalamuje). Celá
-// strana se pak zmenší (CSS zoom) na šířku tisku - u expo-print 595 bodů
-// = A4. Náhled má stejné stránky, jen je na displej zmenší WebView přes
+// rozdělí podle odhadu výšky (text v buňkách výpisu se nezalamuje). Na
+// A4 (595 bodů) ji zmenší až tisk iOS - HTML se předem nezmenšuje, viz
+// lib/pdfPage.ts. Náhled má stejné stránky, jen je na displej zmenší WebView přes
 // viewport (ostré písmo, jde přiblížit prsty).
 //
 // HTML je čistá funkce dat faktury (snímek v DB), takže PDF jde kdykoli
@@ -253,15 +253,16 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
 
   const preview = opts.mode === 'preview';
   return `<!doctype html><html lang="cs"><head><meta charset="utf-8">
-<meta name="viewport" content="${preview ? `width=${PAGE_W + 16}` : 'width=device-width, initial-scale=1'}">
+<meta name="viewport" content="width=${preview ? PAGE_W + 16 : PAGE_W}">
 <title>Faktura ${no}</title>
 <style>
 ${opts.fontsCss ?? ''}
 :root{--ink:#1A1A18;--muted:#6B675D;--line:#E4E1D8;--accent:#F2B705}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
+${preview ? '' : `@page{margin:0}html,body{width:${PAGE_W}px}`}
 body{background:${preview ? '#0B0B0A' : '#fff'};font-family:'Barlow',-apple-system,Helvetica,sans-serif;color:var(--ink);-webkit-text-size-adjust:100%}
-.page{width:${PAGE_W}px;height:${PAGE_H}px;overflow:hidden;position:relative;background:#fff;padding:56px 56px 40px;display:flex;flex-direction:column;${preview ? 'margin:8px auto;' : 'zoom:0.7493;break-after:page;page-break-after:always;'}}
+.page{width:${PAGE_W}px;height:${PAGE_H}px;overflow:hidden;position:relative;background:#fff;padding:56px 56px 40px;display:flex;flex-direction:column;${preview ? 'margin:8px auto;' : 'break-after:page;page-break-after:always;'}}
 .wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:5;overflow:hidden}
 .wm span{transform:rotate(-35deg);font-family:'Barlow Condensed',sans-serif;font-weight:800;font-size:190px;letter-spacing:.06em;color:rgba(120,116,104,.16);white-space:nowrap}
 .cnote{font-size:13px;color:var(--muted);margin-top:10px}
@@ -321,7 +322,6 @@ tfoot td{font-weight:700;border-bottom:0;border-top:2px solid var(--ink)}
 .recap .ell{max-width:150px}
 </style></head><body>
 ${pages.join('\n')}
-${preview ? '' : `<script>(function(){var w=document.documentElement.clientWidth||window.innerWidth;if(!w)return;var z=Math.min(1,w/${PAGE_W});var p=document.querySelectorAll('.page');for(var i=0;i<p.length;i++)p[i].style.zoom=z;})();</script>`}
 </body></html>`;
 }
 

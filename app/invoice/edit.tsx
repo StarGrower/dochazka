@@ -41,7 +41,8 @@ import {
   suggestInvoiceNumber,
 } from '@/lib/invoices';
 import { listClients, saveClient } from '@/lib/orders';
-import { A4_NO_MARGINS, sharePdfFromHtml } from '@/lib/shareFile';
+import { A4_NO_MARGINS } from '@/lib/pdfPage';
+import { sharePdfFromHtml } from '@/lib/shareFile';
 import type { Client, Invoice, InvoiceParty, InvoicePayment, RemainderMode } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 

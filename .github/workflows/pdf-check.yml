@@ -1,0 +1,38 @@
+# Kontrola rozměrů PDF (faktura, výkazy) v iOS simulátoru - stejný tisk jako
+# v telefonu (expo-print). Smyšlené údaje. Výsledná PDF jsou v artifactu.
+name: Kontrola PDF (iOS simulátor)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/invoiceReport.ts'
+      - 'lib/pdfPage.ts'
+      - 'scripts/pdf-check/**'
+      - '.github/workflows/pdf-check.yml'
+
+jobs:
+  pdf-check:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pymupdf
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: bash scripts/pdf-check/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-check
+          path: pdf-check-out/pdf
+          retention-days: 14

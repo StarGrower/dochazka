@@ -5,6 +5,8 @@ import { File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 
+import { A4_REPORT, printableHtml, type PdfPage } from './pdfPage';
+
 // Název souboru bez diakritiky a zvláštních znaků.
 export function safeFileName(name: string): string {
   return name
@@ -15,11 +17,8 @@ export function safeFileName(name: string): string {
     .slice(0, 60);
 }
 
-// A4 bez okrajů (595 × 842 bodů) - pro stránky skládané v HTML (faktura).
-export const A4_NO_MARGINS = { width: 595, height: 842, margins: { top: 0, right: 0, bottom: 0, left: 0 } };
-
-export async function sharePdfFromHtml(html: string, baseName: string, dialogTitle: string, page?: typeof A4_NO_MARGINS): Promise<void> {
-  const printed = await Print.printToFileAsync({ html, ...page });
+export async function sharePdfFromHtml(html: string, baseName: string, dialogTitle: string, page: PdfPage = A4_REPORT): Promise<void> {
+  const printed = await Print.printToFileAsync({ html: printableHtml(html, page), ...page });
   const target = new File(Paths.cache, `${safeFileName(baseName)}.pdf`);
   if (target.exists) target.delete();
   await new File(printed.uri).move(target);

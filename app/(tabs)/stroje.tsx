@@ -26,6 +26,7 @@ import {
   type FuelEntry,
   type MachineCard,
 } from '@/lib/machines';
+import { A4_LANDSCAPE } from '@/lib/pdfPage';
 import { shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
@@ -101,7 +102,7 @@ export default function StrojeScreen() {
       try {
         const entries = (await listFuelEntries()).filter((e) => new Date(e.fueledAt).getFullYear() === year);
         const machines = await listMachines();
-        if (format === 'pdf') await sharePdfFromHtml(fuelReportHtml(year, entries, machines), `Tankovani-${year}`, 'Přehled tankování');
+        if (format === 'pdf') await sharePdfFromHtml(fuelReportHtml(year, entries, machines), `Tankovani-${year}`, 'Přehled tankování', A4_LANDSCAPE);
         else await shareBytes(fuelReportXlsx(entries, machines), `Tankovani-${year}.xlsx`, XLSX_MIME, 'Přehled tankování');
       } catch (err) {
         Alert.alert('Export se nepovedl', err instanceof Error ? err.message : String(err));
