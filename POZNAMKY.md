@@ -1442,8 +1442,8 @@ pak navážu etapou 2 (uložená místa).
 - NETRIVIÁLNÍ ROZHODNUTÍ - odběratelé = stávající tabulka `clients` ze
   zakázek (žádná nová tabulka, zakázky na ni už odkazují).
 - NETRIVIÁLNÍ ROZHODNUTÍ - faktura nese snímek dodavatele, odběratele,
-  položek a výpisu prací (`invoices`, `invoice_items`), vystavená se už
-  nemění; PDF je čistá funkce těch dat (`lib/invoiceReport.ts`).
+  položek a výpisu prací (`invoices`, `invoice_items`), vystavená se mění
+  jen přes „Opravit fakturu“ (nová verze, viz Souhrnné úpravy níž); PDF je čistá funkce těch dat (`lib/invoiceReport.ts`).
 - NETRIVIÁLNÍ ROZHODNUTÍ - vystavení faktury ze zakázky = podklad k
   faktuře na částku faktury; označí přesně zápisy a přejezdy z výpisu
   prací. Nevyfakturováno pak ukazuje jen novou práci (u pevné ceny pevná
@@ -1451,7 +1451,7 @@ pak navážu etapou 2 (uložená místa).
   podkladu v detailu zakázky vrátí fakturu na koncept.
 - PDF: stránky A4 skládané v HTML (pevná výška, odhad výšky řádků),
   aby šlo „Strana X z Y“ a opakované záhlaví výpisu. Tisk 595 × 842 b
-  bez okrajů, stránky zmenšené CSS zoomem. Náhled = stejné HTML ve WebView.
+  bez okrajů, zmenšení na A4 dělá až tisk iOS (`lib/pdfPage.ts`). Náhled = stejné HTML ve WebView.
 - Úprava (migrace v10): VYSTAVENÍ ≠ SDÍLENÍ. Koncept jde sdílet kdykoli
   (PDF s šikmým nápisem KONCEPT) a nic nemění ani nerezervuje číslo.
   „Vystavit fakturu“ (potvrzení) zamkne fakturu, přidělí další číslo z
@@ -1526,4 +1526,44 @@ pak navážu etapou 2 (uložená místa).
   (`daysBetweenIso`, přes UTC kvůli změně času).
 - Splatnost před vystavením: hláška a neuloží se (UI i `saveInvoice`).
 - Rychlá volba 7/14/30 je zvýrazněná jen při přesné shodě dní. Výchozí dny
-  z Nastavení. QR (DT) i PDF berou výsledné datum splatnosti.
+  z Nastavení (7). Splatnost je v PDF dvakrát, obě ze stejné hodnoty; v QR není.
+
+## Fakturace - souhrnné úpravy (migrace v12)
+
+- QR Platba: `SPD*1.0*ACC*AM*CC*RN*PT:IP*MSG*X-VS` (okamžitá platba, jméno
+  dodavatele, bez splatnosti). Vzor se skutečným účtem je jen v `private/`,
+  v repozitáři testy s ukázkovým účtem.
+- Příloha (výpis prací) jen se zapnutým přepínačem - podle ní i řádek
+  „Příloha: …“ a „Strana X z Y“. Přepínač ve faktuře i v náhledu.
+- Datum vystavení nové faktury i konceptu = dnešek. Když se při vystavení
+  nebo uložení opravy liší: Aktualizovat na dnešek / Ponechat / Zpět.
+  Migrace maže uloženou výchozí splatnost 14 dní (nově platí 7).
+- PDF: obsah byl zmenšený na ~80 % - HTML se zmenšovalo předem a tisk iOS ho
+  zmenšil znovu. Rozměry hlídá workflow `pdf-check.yml` (iOS simulátor,
+  měření stránky a rozsahu obsahu).
+- Oprava faktury: `invoice_versions` (snímek + PDF). Číslo, VS a výpis prací
+  zůstávají, dodavatel se bere z aktuálního Nastavení. Platí poslední verze.
+- Hromadné sdílení: nativní `shareItems`, volitelně jeden ZIP. Chyba u jedné
+  faktury ostatní nezastaví.
+- Po splatnosti: upozornění 1. a 8. den v 8:00 (`lib/invoiceReminders.ts`,
+  klíče `inv|id|pořadí`), dorovnají se při startu a po každé změně faktury.
+- Upomínky: `invoice_reminders`, text ze šablony v Nastavení. S přílohami se
+  text navíc zkopíruje do schránky (některé appky ho se soubory zahodí).
+- ARES (`lib/ares.ts`, `components/ClientFields.tsx`): popis API
+  https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/v3/api-docs. Posílá se
+  jen IČO, nebo hledaný text a obec. Přes 1000 výsledků vrací HTTP 400
+  (subKod VYSTUP_PRILIS_MNOHO_VYSLEDKU) -> „Upřesni hledání“.
+- Záloha = snímek celé databáze, takže verze, PDF i upomínky jsou v ní
+  (hlídá `test:invoice-db`).
+
+## Řazení dnů ve výpisech
+
+- „Řazení: Od nejstaršího / Od nejnovějšího“ v náhledu PDF (interní export
+  zakázky, výkaz pro šéfa, výpis prací faktury); u výkazů i před exportem do
+  Excelu / CSV. Výchozí od nejstaršího. Volba se pamatuje zvlášť pro výkazy
+  (`reportDayOrder`) a fakturu (`invoiceDayOrder`).
+- Otáčí se jen dny (`lib/dayOrder.ts`). Uvnitř dne podle začátku, bez času
+  na konci. V interním exportu se stejně řadí i výdaje.
+- PDF u verze faktury se ukládá vždy od nejstaršího; s volbou „Od
+  nejnovějšího“ se pro sdílení vytvoří ze stejného snímku.
+- Detail zakázky › Po dnech zůstává od nejnovějšího.
