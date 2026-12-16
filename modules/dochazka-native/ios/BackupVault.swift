@@ -21,6 +21,7 @@ enum VaultError: Error, CustomStringConvertible {
   case folderUnavailable(String)
   case noKey
   case badFile
+  case isTransfer
   case keychain(OSStatus)
 
   var description: String {
@@ -29,6 +30,7 @@ enum VaultError: Error, CustomStringConvertible {
     case .folderUnavailable(let why): return "Složka pro zálohy není dostupná: \(why)"
     case .noKey: return "Šifrovací klíč chybí (zadej obnovovací klíč)."
     case .badFile: return "Soubor není záloha Docházky nebo je poškozený."
+    case .isTransfer: return "Tohle je přenos do počítače, ne záloha."
     case .keychain(let status): return "Klíčenka vrátila chybu \(status)."
     }
   }
@@ -186,6 +188,8 @@ final class BackupVault {
   }
 
   func decrypt(sourcePath: String, destinationPath: String, keyBase64: String?) throws {
+    let data = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+    if data.prefix(7) == Data("DPRENOS".utf8) { throw VaultError.isTransfer }
     let key: SymmetricKey
     if let keyBase64 = keyBase64, !keyBase64.isEmpty {
       guard let raw = Data(base64Encoded: keyBase64), raw.count == 32 else { throw VaultError.noKey }
@@ -193,7 +197,6 @@ final class BackupVault {
     } else {
       key = try loadKey()
     }
-    let data = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
     guard data.count > magic.count + 28, data.prefix(magic.count) == magic else { throw VaultError.badFile }
     let box = try AES.GCM.SealedBox(combined: data.dropFirst(magic.count))
     let plain: Data

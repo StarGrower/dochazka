@@ -127,6 +127,39 @@ public final class DochazkaNativeModule: Module {
       try wrap { try BackupVault.shared.importKey(base64: base64) }
     }
 
+    // --- přenos do počítače (.dprenos) ---
+
+    Function("hasTransferPassword") { () -> Bool in
+      TransferPassword.exists()
+    }
+
+    Function("setTransferPassword") { (password: String) in
+      try wrap { try TransferPassword.save(password) }
+    }
+
+    Function("suggestTransferPassword") { () -> String in
+      try wrap { try TransferPassword.suggest() }
+    }
+
+    // Vrací velikost výsledného souboru.
+    AsyncFunction("encryptTransfer") { (sourcePath: String, destinationPath: String) -> Int in
+      try wrap {
+        let plain = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+        let file = try TransferCrypto.encrypt(plain, password: try TransferPassword.load())
+        try file.write(to: URL(fileURLWithPath: destinationPath), options: .atomic)
+        return file.count
+      }
+    }
+
+    // password "" = heslo z Klíčenky.
+    AsyncFunction("decryptTransfer") { (sourcePath: String, destinationPath: String, password: String) in
+      try wrap {
+        let file = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+        let plain = try TransferCrypto.decrypt(file, password: password.isEmpty ? try TransferPassword.load() : password)
+        try plain.write(to: URL(fileURLWithPath: destinationPath), options: .atomic)
+      }
+    }
+
     // --- stav zařízení ---
 
     Function("provisioningExpiry") { () -> String in

@@ -46,6 +46,12 @@ export default function SettingsHubScreen() {
           onPress={() => router.push('/settings/zaloha')}
         />
         <SettingsRow
+          icon="laptopcomputer"
+          title="Přenos do počítače"
+          description="Zašifrovaný soubor s docházkou a fakturami"
+          onPress={() => router.push('/settings/prenos')}
+        />
+        <SettingsRow
           icon="checkmark.seal"
           title="Stav záznamu"
           description="Oprávnění, podpis appky, poslední událost"

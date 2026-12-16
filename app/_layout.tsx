@@ -155,6 +155,7 @@ export default function RootLayout() {
             <Stack.Screen name="settings/debug-log" />
             <Stack.Screen name="settings/odberatele" />
             <Stack.Screen name="settings/zaloha" />
+            <Stack.Screen name="settings/prenos" />
             <Stack.Screen name="settings/stav" />
             <Stack.Screen name="settings/pripominky" />
             <Stack.Screen name="settings/vykaz" />

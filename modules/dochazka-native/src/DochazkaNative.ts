@@ -55,6 +55,12 @@ declare class DochazkaNativeModule extends NativeModule<DochazkaNativeEvents> {
   createKeyIfMissing(): { created: boolean; key: string };
   exportKey(): string;
   importKey(base64: string): void;
+  // --- přenos do počítače (.dprenos); heslo zůstává v Klíčence, JS ho nečte ---
+  hasTransferPassword(): boolean;
+  setTransferPassword(password: string): void; // kratší než 12 znaků = chyba
+  suggestTransferPassword(): string;
+  encryptTransfer(sourcePath: string, destinationPath: string): Promise<number>; // velikost
+  decryptTransfer(sourcePath: string, destinationPath: string, password: string): Promise<void>; // '' = z Klíčenky
   // --- stav zařízení ---
   provisioningExpiry(): string; // ISO, '' = nelze zjistit
   backgroundRefreshStatus(): Promise<'available' | 'denied' | 'restricted' | 'unknown'>;

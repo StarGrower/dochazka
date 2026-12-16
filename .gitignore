@@ -49,6 +49,9 @@ private/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.dochazka
+*.dprenos
 *.sqlite
 dochazka-ladici-denik*.txt
 *ladici-denik*

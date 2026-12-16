@@ -9,7 +9,17 @@
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "cz.kalensky.dochazka"
+      "bundleIdentifier": "cz.kalensky.dochazka",
+      "infoPlist": {
+        "UTExportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "cz.kalensky.dochazka.dprenos",
+            "UTTypeDescription": "Docházka - přenos",
+            "UTTypeConformsTo": ["public.data"],
+            "UTTypeTagSpecification": { "public.filename-extension": ["dprenos"] }
+          }
+        ]
+      }
     },
     "android": {
       "adaptiveIcon": {

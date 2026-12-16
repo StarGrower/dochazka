@@ -104,3 +104,13 @@ export function formatQuantity(quantity: number, unit: RateUnit): string {
 
 export const UNIT_SHORT: Record<RateUnit, string> = { hour: 'h', day: 'den', km: 'km' };
 export const UNIT_RATE_LABEL: Record<RateUnit, string> = { hour: 'Kč/h', day: 'Kč/den', km: 'Kč/km' };
+
+// Název souboru bez diakritiky a zvláštních znaků.
+export function safeFileName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}

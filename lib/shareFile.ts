@@ -7,17 +7,10 @@ import * as Sharing from 'expo-sharing';
 
 import DochazkaNative from '../modules/dochazka-native/src/DochazkaNative';
 
+import { safeFileName } from './format';
 import { A4_REPORT, printableHtml, type PdfPage } from './pdfPage';
 
-// Název souboru bez diakritiky a zvláštních znaků.
-export function safeFileName(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^A-Za-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-}
+export { safeFileName };
 
 // PDF do dočasné složky pod daným názvem (i s příponou).
 export async function pdfFileFromHtml(html: string, fileName: string, page: PdfPage): Promise<File> {
