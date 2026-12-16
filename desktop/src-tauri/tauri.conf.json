@@ -2,7 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Docházka",
   "mainBinaryName": "dochazka",
-  "version": "0.1.0",
   "identifier": "cz.dochazka.desktop",
   "build": {
     "beforeBuildCommand": "npm run build",
@@ -21,6 +20,7 @@
         "minHeight": 700,
         "center": true,
         "theme": "Dark",
+        "dragDropEnabled": true,
         "backgroundColor": "#131311",
         "userAgent": "Dochazka/0.1 (Windows desktop)"
       }

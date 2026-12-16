@@ -96,8 +96,10 @@ export const newBackupPath = (db: string, name: string) => invoke<string>('backu
 export const restoreBackup = (db: string, backup: string) => invoke<void>('db_restore', { db, backup });
 export const removeProfile = (db: string) => invoke<void>('profile_remove', { db });
 export const pickPackage = () => invoke<string | null>('pick_package');
-export const openedPackage = () => invoke<string | null>('opened_package');
+export const openedFiles = () => invoke<string[]>('opened_files');
 export const readFile = async (path: string) => new Uint8Array(await invoke<ArrayBuffer>('file_read', { path }));
 export const getSecret = () => invoke<string | null>('secret_get');
 export const setSecret = (value: string | null) => invoke<void>('secret_set', { value });
-export const onOpenPackage = (fn: (path: string) => void) => (isTauri() ? listen<string>('open-package', (e) => fn(e.payload)) : Promise.resolve(() => {}));
+const on = <T>(event: string, fn: (v: T) => void) => (isTauri() ? listen<T>(event, (e) => fn(e.payload)) : Promise.resolve(() => {}));
+export const onFilesOpened = (fn: () => void) => on<null>('files-opened', fn);
+export const onFilesDragged = (fn: (over: boolean) => void) => on<boolean>('files-dragged', fn);

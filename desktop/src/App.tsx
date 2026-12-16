@@ -1,12 +1,12 @@
 // Okno appky: postranní menu podle předlohy a přepínání obrazovek.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import '../../packages/core/machines'; // napojí náklady na naftu do zakázek
 import { monthLabel, todayIso } from '../../packages/core/format';
 import { lastImport, type ImportLog } from '../../packages/core/transferImport';
 import { undoLastImport } from './importFlow';
-import { onOpenPackage, openedPackage } from './platform';
+import { onFilesDragged, onFilesOpened, openedFiles } from './platform';
 import { activate, activeProfile, getPreference, listProfiles, openShared, setPreference, type Profile } from './profiles';
 import Day from './screens/Day';
 import Import from './screens/Import';
@@ -14,6 +14,13 @@ import Overview from './screens/Overview';
 import { Icon, Logo, message, whenText } from './ui';
 
 type Screen = 'overview' | 'day' | 'import';
+interface Waiting {
+  id: number; // tentýž soubor může přijít dvakrát
+  path: string;
+}
+
+const refuse = (path: string) =>
+  /\.dprenos$/i.test(path) ? null : /\.dochazka$/i.test(path) ? 'Tohle je záloha, ne přenos z telefonu.' : 'Tento soubor appka neumí načíst.';
 
 const LATER = ['zakazky', 'faktury', 'vykazy', 'stroje', 'lide'] as const;
 const LATER_LABEL = { zakazky: 'Zakázky', faktury: 'Faktury', vykazy: 'Výkazy', stroje: 'Stroje', lide: 'Lidé' };
@@ -25,7 +32,10 @@ export default function App() {
   const [current, setCurrent] = useState<string | null>(null);
   const [last, setLast] = useState<ImportLog | null>(null);
   const [date, setDate] = useState(todayIso);
-  const [path, setPath] = useState<string | null>(null);
+  const [files, setFiles] = useState<Waiting[]>([]); // fronta k načtení, první je na obrazovce
+  const [batch, setBatch] = useState(0); // kolik jich v téhle dávce bylo celkem
+  const [dragging, setDragging] = useState(false);
+  const lastFile = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -42,11 +52,26 @@ export default function App() {
     setVersion((v) => v + 1);
   }, []);
 
-  const openPackage = useCallback((file: string) => {
+  // Přetažení, dvojklik i tlačítko končí tady. Soubory jdou jeden po druhém.
+  const addFiles = useCallback((paths: string[]) => {
+    const good = paths.filter((p) => refuse(p) === null).map((path) => ({ id: ++lastFile.current, path }));
+    const bad = paths.filter((p) => refuse(p) !== null);
+    setError(bad.length === 0 ? null : bad.map((p) => (paths.length > 1 ? `${p.split(/[\\/]/).pop()}: ` : '') + refuse(p)).join('\n'));
+    if (good.length === 0) return;
+    setAsking(false);
     setNotice(null);
-    setPath(file);
-    setScreen('import');
+    setFiles((f) => [...f, ...good]);
+    setBatch((n) => n + good.length);
   }, []);
+
+  const takeOpened = useCallback(() => {
+    openedFiles().then((p) => p.length > 0 && addFiles(p)).catch(onError);
+  }, [addFiles, onError]);
+
+  // Až když je appka připravená a nic se zrovna nevrací ze zálohy.
+  useEffect(() => {
+    if (files.length > 0 && ready && !busy) setScreen('import');
+  }, [files, ready, busy]);
 
   useEffect(() => {
     (async () => {
@@ -56,16 +81,21 @@ export default function App() {
       const first = list.find((p) => p.id === wanted) ?? list[0];
       if (first) await activate(first.id);
       await refresh();
-      const file = await openedPackage();
-      if (file) openPackage(file);
+      takeOpened();
     })()
       .catch(onError)
       .finally(() => setReady(true));
-    const off = onOpenPackage(openPackage);
-    return () => {
-      void off.then((f) => f());
-    };
-  }, [refresh, openPackage, onError]);
+    const off = [onFilesOpened(takeOpened), onFilesDragged(setDragging)];
+    return () => off.forEach((o) => void o.then((f) => f()));
+  }, [refresh, takeOpened, onError]);
+
+  // Další soubor ve frontě, nebo zpátky na přehled.
+  const nextFile = (all = false) => {
+    if (!all && files.length > 1) return setFiles(files.slice(1));
+    setFiles([]);
+    setBatch(0);
+    setScreen('overview');
+  };
 
   const switchProfile = async (id: string) => {
     await activate(id);
@@ -105,7 +135,7 @@ export default function App() {
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
         </nav>
         <div className="bottom">
-          <button className="btn p" disabled={locked || !ready} onClick={() => { setPath(null); go('import'); }}><Icon name="nacist" size={18} />Načíst z telefonu</button>
+          <button className="btn p" disabled={locked || !ready} onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           <button className="btn" disabled title="Přibude v další etapě"><Icon name="poslat" size={18} />Poslat do telefonu</button>
           <div className="muted small" style={{ padding: '4px 6px' }}>{last ? `Poslední přenos: ${whenText(last.importedAt)}` : 'Zatím bez přenosu'}</div>
           {last?.backupPath && <button className="btn" disabled={locked} onClick={() => setAsking(true)}>Vrátit poslední načtení</button>}
@@ -113,27 +143,32 @@ export default function App() {
       </aside>
 
       <main className="main" key={`${version}-${screen}`}>
-        {error && <div className="notice bad row between" role="alert"><span>{error}</span><button className="btn" onClick={() => setError(null)}>Zavřít</button></div>}
-        {notice && <div className="notice good" role="status">{notice}</div>}
+        {error && <div className="notice bad row between" role="alert"><span style={{ whiteSpace: 'pre-line' }}>{error}</span><button className="btn" onClick={() => setError(null)}>Zavřít</button></div>}
+        {notice && <div className="notice good" role="status" style={{ whiteSpace: 'pre-line' }}>{notice}</div>}
         {screen === 'import' ? (
           <Import
-            path={path}
-            onCancel={() => { void refresh().catch(onError); setScreen('overview'); }}
+            key={files[0]?.id ?? 0}
+            path={files[0]?.path ?? null}
+            position={files.length > 0 && batch > 1 ? `Soubor ${batch - files.length + 1} z ${batch}` : null}
+            more={files.length > 1}
+            onPick={(p) => { setFiles((f) => f.slice(1)); setBatch((n) => Math.max(0, n - 1)); addFiles([p]); }}
+            onCancel={(all) => { void refresh().catch(onError); nextFile(all); }}
             onDone={(p, plan) => {
               const c = plan.counts;
               // Ukázat měsíc, ze kterého data jsou (nejnovější zápis).
               const newest = (p.records.day_work_records ?? []).map((r) => String(r.data.date)).filter((d) => d <= todayIso()).sort().pop();
               if (newest) setDate(newest);
-              setNotice(`Načteno. Nové: ${c.add}, změněné: ${c.take}, smazané: ${c.delete}${c.conflict ? `, vybrané rozdíly: ${c.conflict}` : ''}.${newest ? ` Zobrazen je ${monthLabel(Number(newest.slice(0, 4)), Number(newest.slice(5, 7))).toLowerCase()}.` : ''}`);
+              const text = `${p.manifest.person.name}: načteno. Nové: ${c.add}, změněné: ${c.take}, smazané: ${c.delete}${c.conflict ? `, vybrané rozdíly: ${c.conflict}` : ''}.${newest ? ` Zobrazen je ${monthLabel(Number(newest.slice(0, 4)), Number(newest.slice(5, 7))).toLowerCase()}.` : ''}`;
+              setNotice((n) => (n ? `${n}\n${text}` : text));
               setPreference('osoba', p.manifest.person.uuid).then(refresh).catch(onError);
-              setScreen('overview');
+              nextFile();
             }}
           />
         ) : !ready ? null : !profile ? (
           <div className="empty">
             <h1 className="cd">Zatím tu nic není</h1>
             <p style={{ color: '#C9C5B9', fontSize: 16 }}>V telefonu vytvoř balíček (Nastavení → Přenos do počítače) a načti ho tady. Data zůstanou jen v tomhle počítači.</p>
-            <button className="btn p" onClick={() => { setPath(null); go('import'); }}><Icon name="nacist" size={18} />Načíst z telefonu</button>
+            <button className="btn p" onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           </div>
         ) : screen === 'day' ? (
           <Day date={date} profile={profile} onDate={setDate} onBack={() => go('overview')} onError={onError} />
@@ -141,6 +176,10 @@ export default function App() {
           <Overview date={date} profile={profile} profiles={profiles} onDate={setDate} onOpenDay={() => go('day')} onProfile={(id) => switchProfile(id).catch(onError)} onError={onError} />
         )}
       </main>
+
+      {dragging && (
+        <div className="drop"><div className="cd"><Icon name="nacist" size={56} />Pusť soubor pro načtení z telefonu</div></div>
+      )}
 
       {asking && last && (
         <div className="modal" role="dialog" aria-modal="true" aria-labelledby="vratit">

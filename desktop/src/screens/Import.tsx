@@ -18,7 +18,7 @@ type Step =
 
 // Obnova zálohy je v telefonu, tady by odkaz na Nastavení nikam nevedl.
 const problem = (e: unknown) =>
-  e instanceof TransferError && e.code === 'is_backup' ? 'Tohle je záloha z telefonu, ne přenos. V telefonu vytvoř balíček: Nastavení → Přenos do počítače.' : message(e);
+  e instanceof TransferError && e.code === 'is_backup' ? 'Tohle je záloha, ne přenos z telefonu.' : message(e);
 
 const ACTION: Record<string, string> = { add: 'nové', take: 'změna', delete: 'smazané' };
 
@@ -36,7 +36,16 @@ function Side({ item, side, who, value, choice, onChoose }: { item: PreviewItem;
   );
 }
 
-export default function Import({ path, onDone, onCancel }: { path: string | null; onDone(p: TransferPackage, plan: ImportPlan): void; onCancel(): void }) {
+interface Props {
+  path: string | null; // null = člověk teprve vybere
+  position: string | null; // "Soubor 2 z 3"
+  more: boolean; // ve frontě čekají další
+  onPick(path: string): void;
+  onDone(p: TransferPackage, plan: ImportPlan): void;
+  onCancel(all: boolean): void;
+}
+
+export default function Import({ path, position, more, onPick, onDone, onCancel }: Props) {
   const [step, setStep] = useState<Step>({ at: 'pick' });
   const [error, setError] = useState<string | null>(null);
   const [password, setPassword] = useState('');
@@ -73,7 +82,7 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
   const pick = async () => {
     try {
       const file = await pickPackage();
-      if (file) await open(file);
+      if (file) onPick(file);
     } catch (e) {
       setError(message(e));
     }
@@ -95,10 +104,13 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
     }
   };
 
-  const leave = async () => {
+  const leave = async (all: boolean) => {
     if (step.at === 'preview') await cancel(step.prepared).catch((e) => setError(message(e)));
-    onCancel();
+    onCancel(all);
   };
+  const close = () => leave(false);
+  const cancelLabel = more ? 'Přeskočit' : 'Zrušit';
+  const cancelAll = more && <button className="btn" type="button" onClick={() => leave(true)}>Zrušit všechny</button>;
 
   const load = async () => {
     if (step.at !== 'preview') return;
@@ -120,7 +132,7 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
   return (
     <>
       <header className="stack" style={{ gap: 6 }}>
-        <h1 className="cd">Načtení z telefonu</h1>
+        <div className="row" style={{ gap: 16 }}><h1 className="cd">Načtení z telefonu</h1>{position && <span className="chip on" style={{ display: 'inline-flex', alignItems: 'center' }}>{position}</span>}</div>
         <p style={{ color: '#C9C5B9', fontSize: 16 }}>Nic se nepřepíše, dokud nepotvrdíš. Před načtením se udělá záloha.</p>
       </header>
 
@@ -130,10 +142,11 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
 
       {step.at === 'pick' && (
         <div className="panel stack" style={{ gap: 16, alignItems: 'flex-start' }}>
-          <p>V telefonu: <b>Nastavení → Přenos do počítače → Vytvořit balíček</b>. Soubor <b>.dprenos</b> si pošli do počítače (kabel, Soubory, e-mail) a vyber ho tady.</p>
+          <p>V telefonu: <b>Nastavení → Přenos do počítače → Vytvořit balíček</b>. Soubor <b>.dprenos</b> si pošli do počítače (kabel, Soubory, e-mail) a přetáhni ho do okna, nebo ho vyber tady.</p>
           <div className="row">
-            <button className="btn p" onClick={pick} autoFocus><Icon name="nacist" size={18} />Vybrat soubor</button>
-            <button className="btn" onClick={leave}>Zrušit</button>
+            <button className="btn p" onClick={pick} autoFocus><Icon name="nacist" size={18} />Vybrat soubor…</button>
+            <button className="btn" onClick={close}>{more ? 'Další soubor' : 'Zrušit'}</button>
+            {cancelAll}
           </div>
         </div>
       )}
@@ -151,7 +164,8 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
           </label>
           <div className="row">
             <button className="btn p" disabled={!password.trim()}>Pokračovat</button>
-            <button className="btn" type="button" onClick={leave}>Zrušit</button>
+            <button className="btn" type="button" onClick={close}>{cancelLabel}</button>
+            {cancelAll}
           </div>
         </form>
       )}
@@ -235,7 +249,8 @@ export default function Import({ path, onDone, onCancel }: { path: string | null
           <div className="row between" style={{ borderTop: '1px solid #2C2C28', paddingTop: 18 }}>
             <span className="muted" style={{ fontSize: 14 }}>{p.conflicts.length > 0 ? 'Zbylé změny se načtou automaticky. ' : ''}Načtení jde vrátit obnovením zálohy.</span>
             <div className="row" style={{ gap: 10 }}>
-              <button className="btn" onClick={leave}>{p.older || nothing ? 'Zavřít' : 'Zrušit'}</button>
+              {cancelAll}
+              <button className="btn" onClick={close}>{p.older || nothing ? (more ? 'Další soubor' : 'Zavřít') : cancelLabel}</button>
               {!p.older && !nothing && <button className="btn p" onClick={load}>Načíst změny</button>}
             </div>
           </div>

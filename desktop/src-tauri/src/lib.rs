@@ -3,21 +3,22 @@
 
 mod store;
 
-use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::Mutex};
 
 use serde_json::{Map, Value};
-use tauri::{Emitter, Manager, State};
+use tauri::{DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use store::{text, Res, RunResult, Store};
 
 const PACKAGE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-// Okno smí číst jen soubory, které vybral člověk (dialog, dvojklik).
+// Okno smí číst jen soubory, které vybral člověk (dialog, dvojklik, přetažení).
+// Ty z dvojkliku a přetažení čekají v `opened`, až si je okno vyzvedne.
 #[derive(Default)]
 struct Files {
     allowed: Mutex<HashSet<PathBuf>>,
-    opened: Mutex<Option<PathBuf>>,
+    opened: Mutex<Vec<PathBuf>>,
 }
 
 impl Files {
@@ -26,6 +27,26 @@ impl Files {
         self.allowed.lock().map_err(text)?.insert(path);
         Ok(name)
     }
+
+    fn take_opened(&self) -> Res<Vec<String>> {
+        let opened = std::mem::take(&mut *self.opened.lock().map_err(text)?);
+        // Jiné přípony okno jen ohlásí, číst je nesmí.
+        opened.into_iter().map(|p| if is_package(&p) { self.allow(p) } else { Ok(p.to_string_lossy().into_owned()) }).collect()
+    }
+}
+
+fn is_package(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dprenos"))
+}
+
+fn hand_over(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut opened) = app.state::<Files>().opened.lock() {
+        opened.extend(paths);
+    }
+    let _ = app.emit("files-opened", ());
 }
 
 #[tauri::command(async)]
@@ -83,13 +104,10 @@ fn pick_package(app: tauri::AppHandle, files: State<Files>) -> Res<Option<String
     }
 }
 
-// Soubor, na který člověk poklepal v Průzkumníku.
+// Soubory z dvojkliku v Průzkumníku a z přetažení do okna.
 #[tauri::command]
-fn opened_package(files: State<Files>) -> Res<Option<String>> {
-    match files.opened.lock().map_err(text)?.take() {
-        Some(p) => files.allow(p).map(Some),
-        None => Ok(None),
-    }
+fn opened_files(files: State<Files>) -> Res<Vec<String>> {
+    files.take_opened()
 }
 
 #[tauri::command(async)]
@@ -129,8 +147,8 @@ fn secret_set(value: Option<String>) -> Res<()> {
     }
 }
 
-fn package_in(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
-    args.into_iter().skip(1).map(PathBuf::from).find(|p| p.is_file())
+fn files_in(args: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
+    args.into_iter().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect()
 }
 
 pub fn run() {
@@ -141,12 +159,25 @@ pub fn run() {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-            if let Some(p) = package_in(args) {
-                if let Ok(path) = app.state::<Files>().allow(p) {
-                    let _ = app.emit("open-package", path);
-                }
-            }
+            hand_over(app, files_in(args));
         }))
+        .on_window_event(|window, event| {
+            let WindowEvent::DragDrop(drag) = event else { return };
+            let app = window.app_handle();
+            match drag {
+                DragDropEvent::Enter { paths, .. } => {
+                    let _ = app.emit("files-dragged", !paths.is_empty());
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let _ = app.emit("files-dragged", false);
+                    hand_over(app, paths.clone());
+                }
+                DragDropEvent::Leave => {
+                    let _ = app.emit("files-dragged", false);
+                }
+                _ => {}
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // DOCHAZKA_SLOZKA: jiná složka s daty (zkoušení bez skutečných dat).
@@ -156,12 +187,26 @@ pub fn run() {
             };
             fs::create_dir_all(&root)?;
             app.manage(Store::new(root));
-            app.manage(Files { opened: Mutex::new(package_in(std::env::args())), ..Default::default() });
+            app.manage(Files { opened: Mutex::new(files_in(std::env::args())), ..Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, opened_package, file_read, secret_get, secret_set
+            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, opened_files, file_read, secret_get, secret_set
         ])
         .run(tauri::generate_context!())
         .expect("Docházku se nepodařilo spustit");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn okno_smi_cist_jen_balicky() {
+        let files = Files::default();
+        files.opened.lock().unwrap().extend(["a/1.DPRENOS", "a/zaloha.dochazka", "a/foto.jpg"].map(PathBuf::from));
+        assert_eq!(files.take_opened().unwrap(), ["a/1.DPRENOS", "a/zaloha.dochazka", "a/foto.jpg"]);
+        assert_eq!(*files.allowed.lock().unwrap(), HashSet::from([PathBuf::from("a/1.DPRENOS")]));
+        assert!(files.take_opened().unwrap().is_empty());
+    }
 }

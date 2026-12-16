@@ -108,3 +108,6 @@ details summary { cursor: pointer; font-weight: 600; }
 .changes td { padding: 8px 10px 8px 0; border-top: 1px solid #2C2C28; vertical-align: top; }
 .modal { position: fixed; inset: 0; z-index: 2000; background: #000000B3; display: flex; align-items: center; justify-content: center; }
 .modal > div { background: #1A1A17; border: 1px solid #2C2C28; border-radius: 8px; padding: 24px; max-width: 520px; display: flex; flex-direction: column; gap: 16px; }
+.drop { position: fixed; inset: 0; z-index: 3000; background: #0E0E0CE6; padding: 24px; pointer-events: none; }
+.drop > div { height: 100%; border: 4px dashed #F2B705; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; font-weight: 800; font-size: 44px; text-align: center; }
+.drop svg { color: #F2B705; }

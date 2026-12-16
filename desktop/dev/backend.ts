@@ -68,7 +68,14 @@ export function devBackend(): Plugin {
     secret_set: ({ value }) => {
       secret = value;
     },
-    opened_package: () => null,
+    // Přetažení nebo dvojklik: cesty v otevrit.txt ve složce s daty.
+    opened_files() {
+      const list = `${root}/otevrit.txt`;
+      if (!fs.existsSync(list)) return [];
+      const files = fs.readFileSync(list, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      fs.rmSync(list);
+      return files;
+    },
     // Místo okna pro výběr souboru: balicek.txt ve složce s daty, jedna
     // cesta na řádek, každé kliknutí vezme další.
     pick_package() {
