@@ -31,7 +31,7 @@ function match(i: OrderSummary, filter: Filter): boolean {
 
 export type OrderView = { kind: 'list' | 'clients' } | { kind: 'detail' | 'assign'; id: number };
 
-export default function Orders({ view, onView, onDay, onError }: { view: OrderView; onView(v: OrderView): void; onDay(date: string): void; onError(e: unknown): void }) {
+export default function Orders({ view, onView, onDay, onInvoice, onError }: { view: OrderView; onView(v: OrderView): void; onDay(date: string): void; onInvoice(orderId: number): void; onError(e: unknown): void }) {
   const [items, setItems] = useState<OrderSummary[] | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('unbilled');
@@ -49,7 +49,7 @@ export default function Orders({ view, onView, onDay, onError }: { view: OrderVi
   if (view.kind === 'clients') return <Clients onBack={() => onView({ kind: 'list' })} onError={onError} />;
   if (view.kind === 'assign') return <OrderAssign orderId={view.id} onDone={() => onView({ kind: 'detail', id: view.id })} onError={onError} />;
   if (view.kind === 'detail') {
-    return <OrderDetailView orderId={view.id} onBack={() => onView({ kind: 'list' })} onAssign={() => onView({ kind: 'assign', id: view.id })} onDay={onDay} onError={onError} />;
+    return <OrderDetailView orderId={view.id} onBack={() => onView({ kind: 'list' })} onAssign={() => onView({ kind: 'assign', id: view.id })} onDay={onDay} onInvoice={() => onInvoice(view.id)} onError={onError} />;
   }
   const sum = (f: (i: OrderSummary) => number) => (items ?? []).reduce((s, i) => s + f(i), 0);
   return (

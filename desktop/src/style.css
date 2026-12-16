@@ -169,3 +169,15 @@ details summary { cursor: pointer; font-weight: 600; }
 .pick button { width: 100%; padding: 8px 10px; background: none; border: 0; border-radius: 4px; color: #F3F1EA; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 2px; font-size: 15px; }
 .pick button:hover { background: #22221E; }
 .link.red { color: #FF8A8D; }
+.modal > div.paper { width: 1180px; max-width: calc(100vw - 32px); height: calc(100vh - 32px); }
+.preview { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 20px; }
+.preview > iframe { width: 100%; height: 100%; border: 0; border-radius: 6px; background: #fff; }
+.preview > div { overflow-y: auto; }
+.sign { width: 100%; aspect-ratio: 3; background: #F3F1EA; border-radius: 6px; touch-action: none; cursor: crosshair; display: block; }
+.picked { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; background: #F2B705; color: #131311; border-radius: 8px; padding: 10px 14px; }
+.picked .btn { background: #131311; border-color: #131311; }
+.picked input { width: 18px; height: 18px; accent-color: #131311; }
+.items .input { min-width: 0; width: 100%; min-height: 40px; }
+.items .input.sub { margin-top: 6px; font-size: 14px; }
+.items td.f { display: table-cell; }
+.f input.num.price { width: 100px; }

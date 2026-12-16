@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "dochazka"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "keyring",
@@ -741,6 +741,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

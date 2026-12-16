@@ -11,7 +11,7 @@ async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promi
     // náhled v prohlížeči, viz dev/backend.ts
     const r = await fetch('/__dev', { method: 'POST', body: JSON.stringify({ cmd, args }) });
     if (!r.ok) throw new Error(await r.text());
-    return (cmd === 'file_read' ? r.arrayBuffer() : r.json()) as Promise<T>;
+    return (cmd === 'file_read' || cmd === 'pdf_make' ? r.arrayBuffer() : r.json()) as Promise<T>;
   }
   try {
     return await tauriInvoke<T>(cmd, args);
@@ -100,12 +100,15 @@ export const pickPackage = () => invoke<string | null>('pick_package');
 export const pickSave = (name: string) => invoke<string | null>('pick_save', { name });
 export const pickFolder = () => invoke<string | null>('pick_folder');
 export const showFile = (path: string) => invoke<void>('file_show', { path });
-export async function writeFile(path: string, bytes: Uint8Array): Promise<void> {
+// Vrací skutečnou cestu: ve vybrané složce se nic nepřepisuje, jméno dostane číslo.
+export async function writeFile(path: string, bytes: Uint8Array): Promise<string> {
   if (import.meta.env.DEV && !isTauri()) return invoke('file_write', { path, bytes: toBase64(bytes) });
-  await tauriInvoke('file_write', bytes, { headers: { cesta: toBase64(new TextEncoder().encode(path)) } }).catch((e) => {
+  return tauriInvoke<string>('file_write', bytes, { headers: { cesta: toBase64(new TextEncoder().encode(path)) } }).catch((e) => {
     throw e instanceof Error ? e : new Error(String(e));
   });
 }
+// Šířka a výška v bodech, okraje v CSS stránky.
+export const makePdf = async (html: string, width: number, height: number) => new Uint8Array(await invoke<ArrayBuffer>('pdf_make', { html, width, height }));
 export const openedFiles = () => invoke<string[]>('opened_files');
 export const readFile = async (path: string) => new Uint8Array(await invoke<ArrayBuffer>('file_read', { path }));
 export const getSecret = () => invoke<string | null>('secret_get');

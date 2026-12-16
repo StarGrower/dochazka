@@ -93,8 +93,8 @@ export function orderReportHtml(
 
   return `<!doctype html><html><head><meta charset="utf-8"/><style>
   body{font-family:-apple-system,Helvetica,sans-serif;color:#131311;margin:28px;font-size:12px}
-  .head{background:#131311;border-radius:8px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-  .who{color:#F3F1EA;font-size:10px;text-align:right}
+  .head{border-bottom:3px solid #F2B705;padding:0 0 10px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .who{color:#131311;font-size:10px;text-align:right}
   h1{font-size:20px;margin:18px 0 6px} h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#6b685f;margin:18px 0 4px}
   .meta{display:flex;gap:40px;font-size:11px;margin-bottom:6px}
   table{width:100%;border-collapse:collapse} td{padding:5px 4px;border-bottom:1px solid #eee}

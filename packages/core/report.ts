@@ -227,7 +227,7 @@ function routeSvg(routes: [number, number][][]): string {
 }
 
 // Mapový podklad umí jen telefon (Apple Maps); bez něj je trasa jen čarou.
-type MapSnapshot = (routes: [number, number][][], width: number, height: number) => Promise<string>; // PNG v base64
+type MapSnapshot = (routes: [number, number][][], width: number, height: number) => Promise<string>; // PNG v base64, nebo celá data: adresa
 let mapSnapshot: MapSnapshot | null = null;
 
 export function setMapSnapshotProvider(provider: MapSnapshot): void {
@@ -238,8 +238,8 @@ async function mapHtml(day: ReportDay): Promise<string> {
   const routes = day.trips.map((t) => t.route).filter((r) => r.length >= 2);
   if (routes.length === 0) return '';
   try {
-    const base64 = await mapSnapshot?.(routes, 600, 240);
-    if (base64) return `<img src="data:image/png;base64,${base64}" style="width:100%;border-radius:6px"/>`;
+    const map = await mapSnapshot?.(routes, 600, 240);
+    if (map) return `<img src="${map.startsWith('data:') ? map : `data:image/png;base64,${map}`}" style="width:100%;border-radius:6px"/>`;
   } catch {
     // bez internetu / chyba -> trasa bez podkladu
   }

@@ -12,6 +12,7 @@ import { ask, Modal } from '../dialog';
 import { NumberField, Select, type Option } from '../fields';
 import { Icon } from '../ui';
 import OrderEdit from './OrderEdit';
+import OrderExport from './OrderExport';
 import { StatusBadge } from './Orders';
 
 const cz = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}`;
@@ -21,6 +22,7 @@ interface Props {
   onBack(): void;
   onAssign(): void;
   onDay(date: string): void;
+  onInvoice(): void;
   onError(e: unknown): void;
 }
 
@@ -31,11 +33,12 @@ const Line = ({ name, detail, value, strong = false, color }: { name: string; de
   </tr>
 );
 
-export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onError }: Props) {
+export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onInvoice, onError }: Props) {
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [worker, setWorker] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [expense, setExpense] = useState<{ amountKc: number | null; description: string; category: ExpenseCategory; date: string } | null>(null);
   const [batchNote, setBatchNote] = useState<string | null>(null); // otevřené okno podkladu
 
@@ -80,6 +83,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onEr
         </div>
         <div className="row">
           <button className="btn" onClick={onAssign}>Přidat nepřiřazenou práci</button>
+          <button className="btn" onClick={() => setExporting(true)}>PDF, Excel, tisk</button>
           <button className="btn" onClick={() => setEditing(true)}>Upravit zakázku</button>
         </div>
       </header>
@@ -103,6 +107,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onEr
               </>
             ) : <div className="muted small">Celkem {formatKc(stats.billableKc)}{fixed ? ' (pevná cena)' : ''}</div>}
             <div className="row">
+              {worker === null && <button className="btn p" disabled={stats.unbilledKc < 0.5} onClick={onInvoice}>Vystavit fakturu</button>}
               <button className="btn" disabled={stats.unbilledKc < 0.5 || (worker !== null && fixed)} title="Práce se označí jako vyfakturovaná, faktura se nevystaví" onClick={() => setBatchNote('')}>Jen podklad k faktuře</button>
             </div>
           </div>
@@ -181,6 +186,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onEr
         </div>
       </section>
 
+      {exporting && <OrderExport detail={detail} workerName={workerName} onClose={() => setExporting(false)} onError={onError} />}
       {editing && <OrderEdit orderId={orderId} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load().catch(onError); }} onDeleted={onBack} onError={onError} />}
       {expense && (
         <Modal title="Výdaj k zakázce" onClose={() => setExpense(null)} actions={

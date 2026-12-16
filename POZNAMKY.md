@@ -1672,3 +1672,10 @@ pak navážu etapou 2 (uložená místa).
 - **Telefon**: `app/settings/nacteni.tsx` (náhled, rozdíly, načtení), `app/settings/zmeny.tsx`, otevření ze Souborů `app/+native-intent.ts` + `CFBundleDocumentTypes` v `app.json`. Záloha před načtením leží vedle databáze; v `sync_imports.backup_path` je jen název, protože cesta ke složce appky se po aktualizaci mění.
 - **Počítač**: `desktop/src/screens/Send.tsx`. Okno smí zapisovat jen do souborů a složek, které člověk vybral (`may_write` v `lib.rs`).
 - `.expo/types/router.d.ts` se negeneruje samo při `tsc`; po přidání obrazovky hlásí neznámou cestu, dokud se nespustí `expo start`.
+
+## Výkazy a faktury na počítači (etapy C4 a C5)
+- **PDF**: HTML je z `packages/core` (`report.ts`, `orderReport.ts`, `invoiceReport.ts`), stejné jako v telefonu. `desktop/src/printing.ts` přidá okraje přes `@page` a písma, `src-tauri/src/pdf.rs` z něj skrytým oknem WebView2 udělá PDF. Stránka se bere z paměti (`tisk://`), na disk jde jen hotový soubor, který si člověk uložil.
+- **Mapa ve výkazu**: `mapImage.ts` složí dlaždice OpenStreetMap do JPEG. Na internet jde jen výřez mapy, a jen když je zapnuté „S mapou tras“.
+- **Faktury**: `Invoices.tsx` (seznam, hromadné uložení), `InvoiceEdit.tsx` (koncept, vystavení, oprava, zrušení), `InvoiceReminder.tsx`. Pravidla i číslování jsou funkce z `packages/core/invoices.ts`.
+- **Hromadné sdílení** na počítači = uložit PDF do složky nebo jako ZIP. Ve vybrané složce se nic nepřepisuje, druhý soubor stejného jména dostane „(2)“ (`write_chosen` v `lib.rs`).
+- `packages/core/spayd.ts` bere `qrcode` přes `import`: `require` ve Vite nefunguje. Typy jsou v `packages/core/qrcode.d.ts`.

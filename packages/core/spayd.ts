@@ -8,10 +8,9 @@
 // - PT:IP = okamžitá platba; datum splatnosti (DT) se do QR nedává
 // - RN (dodavatel) a MSG VELKÝMI bez diakritiky a "*", max 35 / 60 znaků
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const QRCode = require('qrcode') as {
-  create: (text: string, opts: { errorCorrectionLevel: 'L' | 'M' | 'Q' | 'H' }) => { modules: { size: number; get: (row: number, col: number) => number | boolean } };
-};
+// eslint-disable-next-line @typescript-eslint/triple-slash-reference
+/// <reference path="./qrcode.d.ts" />
+import { create } from 'qrcode';
 
 export interface SpaydInput {
   iban: string;
@@ -64,7 +63,7 @@ export function invoiceSpayd(inv: { number: string; totalKc: number; payment: st
 }
 
 // Moduly QR kódu (korekce M) - stejné pro SVG v PDF i PNG k upomínce.
-export const qrModules = (text: string) => QRCode.create(text, { errorCorrectionLevel: 'M' }).modules;
+export const qrModules = (text: string) => create(text, { errorCorrectionLevel: 'M' }).modules;
 
 // Čtvercové SVG (viewBox v modulech, bez okrajů - okraj dělá rámeček v
 // PDF). Tmavé moduly jako jedna cesta, ostré hrany.

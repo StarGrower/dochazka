@@ -1,6 +1,7 @@
 // Příkazy pro okno appky: databáze, zálohy, výběr souboru a heslo. Výpočty i
 // slučování jsou ve společném jádru (packages/core), šifra ve WebCrypto.
 
+mod pdf;
 mod store;
 
 use std::{collections::HashSet, fs, os::windows::process::CommandExt, path::{Path, PathBuf}, sync::Mutex};
@@ -127,6 +128,7 @@ fn pick_save(app: tauri::AppHandle, files: State<Files>, name: &str) -> Res<Opti
         "pdf" => "PDF",
         "xlsx" => "Excel",
         "zip" => "ZIP",
+        "csv" => "CSV",
         _ => "Soubor",
     };
     match app.dialog().file().set_title("Uložit").set_file_name(name).add_filter(label, &[extension]).blocking_save_file() {
@@ -145,7 +147,7 @@ fn pick_folder(app: tauri::AppHandle, files: State<Files>) -> Res<Option<String>
 
 // Obsah jde v těle požadavku, cesta v hlavičce (base64, hlavička neumí češtinu).
 #[tauri::command(async)]
-fn file_write(files: State<Files>, request: tauri::ipc::Request<'_>) -> Res<()> {
+fn file_write(files: State<Files>, request: tauri::ipc::Request<'_>) -> Res<String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("Chybí obsah souboru.".into()) };
     let encoded = request.headers().get("cesta").and_then(|v| v.to_str().ok()).ok_or("Chybí cesta.")?;
     let path = PathBuf::from(String::from_utf8(BASE64.decode(encoded).map_err(text)?).map_err(text)?);
@@ -153,17 +155,40 @@ fn file_write(files: State<Files>, request: tauri::ipc::Request<'_>) -> Res<()> 
 }
 
 // Nejdřív vedle a pak přejmenovat: nedopsaný soubor nikdy nevypadá jako hotový.
-fn write_chosen(files: &Files, path: &Path, bytes: &[u8]) -> Res<()> {
+// Přepsat smí jen soubor, který člověk sám potvrdil; ve vybrané složce přidá číslo.
+fn write_chosen(files: &Files, path: &Path, bytes: &[u8]) -> Res<String> {
     if !files.may_write(path)? {
         return Err("Sem appka zapisovat nesmí.".into());
     }
+    let confirmed = files.writable.lock().map_err(text)?.contains(path);
+    let path = &if confirmed { path.to_path_buf() } else { free_name(path) };
     let mut part = path.as_os_str().to_owned();
     part.push(".cast");
     let part = PathBuf::from(part);
     fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).map_err(|e| {
         let _ = fs::remove_file(&part);
         format!("Soubor se nepodařilo uložit. Není otevřený v jiném programu? ({e})")
-    })
+    })?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+// "Faktura.pdf" -> "Faktura (2).pdf", když už tam je.
+fn free_name(path: &Path) -> PathBuf {
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, extension) = (part(path.file_stem()), part(path.extension()));
+    let mut free = path.to_path_buf();
+    let mut n = 1;
+    while free.exists() {
+        n += 1;
+        free = path.with_file_name(format!("{stem} ({n}).{extension}"));
+    }
+    free
+}
+
+// PDF z HTML jako data; na disk se dostane až přes file_write.
+#[tauri::command(async)]
+fn pdf_make(app: tauri::AppHandle, html: String, width: f64, height: f64) -> Res<tauri::ipc::Response> {
+    pdf::make(&app, html, width, height).map(tauri::ipc::Response::new)
 }
 
 // Ukáže uložený soubor v Průzkumníku.
@@ -252,6 +277,8 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol(pdf::SCHEME, |context, _| pdf::serve(context.app_handle()))
+        .manage(pdf::Printer::default())
         .setup(|app| {
             // DOCHAZKA_SLOZKA: jiná složka s daty (zkoušení bez skutečných dat).
             let root = match std::env::var_os("DOCHAZKA_SLOZKA") {
@@ -264,7 +291,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, pick_save, pick_folder, file_write, file_show, opened_files, file_read, secret_get, secret_set
+            db_open, db_close, db_exec, db_run, db_all, db_restore, backup_new, profile_remove, pick_package, pick_save, pick_folder, file_write, file_show, pdf_make, opened_files, file_read, secret_get, secret_set
         ])
         .run(tauri::generate_context!())
         .expect("Docházku se nepodařilo spustit");
@@ -292,11 +319,15 @@ mod tests {
         assert!(write_chosen(&files, &target, b"x").is_err());
         files.allow_writing(dir.clone()).unwrap();
         write_chosen(&files, &target, b"a").unwrap();
+        let second = write_chosen(&files, &target, b"b").unwrap();
+        assert!(second.ends_with("Žluťoučký kůň (2).pdf"));
+        assert_eq!(fs::read(&target).unwrap(), b"a");
+        files.allow_writing(target.clone()).unwrap();
         write_chosen(&files, &target, b"bc").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"bc");
         assert!(write_chosen(&files, &dir.join("jinam").join("y.pdf"), b"x").is_err());
         assert!(write_chosen(&files, &dir.join("jinam").join("..").join("..").join("y.pdf"), b"x").is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2); // žádný zbytek .cast
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3); // žádný zbytek .cast
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -12,13 +12,15 @@ import { activate, activeProfile, getPreference, listProfiles, openShared, setPr
 import Changes from './screens/Changes';
 import Day, { type Unsaved } from './screens/Day';
 import Import from './screens/Import';
+import Invoices, { type InvoiceView } from './screens/Invoices';
 import Orders, { type OrderView } from './screens/Orders';
 import Overview from './screens/Overview';
+import Reports from './screens/Reports';
 import Send from './screens/Send';
 import { AskHost } from './dialog';
 import { Icon, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'import' | 'send';
+type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'import' | 'send';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -27,8 +29,8 @@ interface Waiting {
 const refuse = (path: string) =>
   /\.dprenos$/i.test(path) ? null : /\.dochazka$/i.test(path) ? 'Tohle je záloha, ne přenos z telefonu.' : 'Tento soubor appka neumí načíst.';
 
-const LATER = ['faktury', 'vykazy', 'stroje', 'lide'] as const;
-const LATER_LABEL = { faktury: 'Faktury', vykazy: 'Výkazy', stroje: 'Stroje', lide: 'Lidé' };
+const LATER = ['stroje', 'lide'] as const;
+const LATER_LABEL = { stroje: 'Stroje', lide: 'Lidé' };
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -47,8 +49,9 @@ export default function App() {
   const [lost, setLost] = useState(0); // kolik úprav by vrácení zahodilo
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0); // po načtení / vrácení překreslit
-  const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne
+  const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne nebo faktury
   const [orderView, setOrderView] = useState<OrderView>({ kind: 'list' });
+  const [invoiceView, setInvoiceView] = useState<InvoiceView>({ kind: 'list' });
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
 
   const onError = useCallback((e: unknown) => setError(message(e)), []);
@@ -115,6 +118,7 @@ export default function App() {
 
   const switchProfile = async (id: string) => {
     setOrderView({ kind: 'list' });
+    setInvoiceView({ kind: 'list' });
     await activate(id);
     await setPreference('osoba', id);
     await refresh();
@@ -150,6 +154,8 @@ export default function App() {
           <button className={screen === 'overview' ? 'on' : ''} disabled={locked} onClick={() => go('overview')}><Icon name="prehled" />Přehled</button>
           <button className={screen === 'day' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('day')}><Icon name="dny" />Dny a docházka</button>
           <button className={screen === 'orders' ? 'on' : ''} disabled={locked || !profile} onClick={() => { go('orders'); setOrderView({ kind: 'list' }); }}><Icon name="zakazky" />Zakázky</button>
+          <button className={screen === 'invoices' ? 'on' : ''} disabled={locked || !profile} onClick={() => leave(() => { setNotice(null); setScreen('invoices'); setInvoiceView({ kind: 'list' }); })}><Icon name="faktury" />Faktury</button>
+          <button className={screen === 'reports' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('reports')}><Icon name="vykazy" />Výkazy</button>
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
           <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
         </nav>
@@ -192,7 +198,11 @@ export default function App() {
         ) : screen === 'day' ? (
           <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
         ) : screen === 'orders' ? (
-          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onError={onError} />
+          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onInvoice={(orderId) => { setInvoiceView({ kind: 'edit', orderId }); go('invoices'); }} onError={onError} />
+        ) : screen === 'invoices' ? (
+          <Invoices view={invoiceView} onView={(v) => leave(() => setInvoiceView(v))} onUnsaved={onUnsaved} onSend={() => go('send')} onError={onError} />
+        ) : screen === 'reports' ? (
+          <Reports onError={onError} />
         ) : screen === 'send' ? (
           <Send profile={profile} onDone={() => go('overview')} />
         ) : screen === 'changes' ? (
@@ -210,7 +220,7 @@ export default function App() {
       {leaving && (
         <div className="modal" role="dialog" aria-modal="true" aria-labelledby="rozdelane">
           <div>
-            <h2 className="cd" id="rozdelane">Máš neuložené úpravy dne</h2>
+            <h2 className="cd" id="rozdelane">Máš neuložené úpravy</h2>
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button className="btn" autoFocus onClick={() => { setLeaving(null); setFiles([]); setBatch(0); }}>Zpět k úpravám</button>
               <button className="btn" onClick={() => { unsaved.current = null; setLeaving(null); leaving.go(); }}>Zahodit</button>

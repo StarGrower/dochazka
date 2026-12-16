@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
 
-export function Modal({ title, onClose, children, actions, wide = false }: { title: string; onClose(): void; children?: ReactNode; actions: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, actions, wide = false, paper = false }: { title: string; onClose(): void; children?: ReactNode; actions: ReactNode; wide?: boolean; paper?: boolean }) {
   const id = useId();
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -15,7 +15,7 @@ export function Modal({ title, onClose, children, actions, wide = false }: { tit
   }, [onClose]);
   return (
     <div className="modal" role="dialog" aria-modal="true" aria-labelledby={id}>
-      <div className={wide ? 'wide' : ''}>
+      <div className={paper ? 'paper' : wide ? 'wide' : ''}>
         <h2 className="cd" id={id}>{title}</h2>
         {children}
         <div className="row" style={{ justifyContent: 'flex-end' }}>{actions}</div>
@@ -24,19 +24,21 @@ export function Modal({ title, onClose, children, actions, wide = false }: { tit
   );
 }
 
-export interface Question {
+interface Question {
   title: string;
   text?: string;
-  yes: string;
+  options: [key: string, label: string][]; // první je doporučená
   no?: string;
 }
-let show: ((q: Question, answer: (yes: boolean) => void) => void) | null = null;
+let show: ((q: Question, answer: (key: string | null) => void) => void) | null = null;
 
+// Vrátí klíč vybrané možnosti, null = zrušeno.
+export const choose = (q: Question) => new Promise<string | null>((resolve) => (show ? show(q, resolve) : resolve(null)));
 // true = potvrzeno
-export const ask = (q: Question) => new Promise<boolean>((resolve) => (show ? show(q, resolve) : resolve(false)));
+export const ask = async ({ yes, ...q }: { title: string; text?: string; yes: string; no?: string }) => (await choose({ ...q, options: [['ano', yes]] })) === 'ano';
 
 export function AskHost() {
-  const [open, setOpen] = useState<{ q: Question; answer(yes: boolean): void } | null>(null);
+  const [open, setOpen] = useState<{ q: Question; answer(key: string | null): void } | null>(null);
   useEffect(() => {
     show = (q, answer) => setOpen({ q, answer });
     return () => {
@@ -44,15 +46,15 @@ export function AskHost() {
     };
   }, []);
   if (!open) return null;
-  const done = (yes: boolean) => {
+  const done = (key: string | null) => {
     setOpen(null);
-    open.answer(yes);
+    open.answer(key);
   };
   return (
-    <Modal title={open.q.title} onClose={() => done(false)} actions={
+    <Modal title={open.q.title} onClose={() => done(null)} actions={
       <>
-        <button className="btn" autoFocus onClick={() => done(false)}>{open.q.no ?? 'Zrušit'}</button>
-        <button className="btn p" onClick={() => done(true)}>{open.q.yes}</button>
+        <button className="btn" autoFocus onClick={() => done(null)}>{open.q.no ?? 'Zrušit'}</button>
+        {[...open.q.options].reverse().map(([key, label]) => <button key={key} className={`btn ${key === open.q.options[0][0] ? 'p' : ''}`} onClick={() => done(key)}>{label}</button>)}
       </>
     }>
       {open.q.text && <p style={{ whiteSpace: 'pre-line' }}>{open.q.text}</p>}

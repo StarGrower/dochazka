@@ -2,6 +2,7 @@
 // src-tauri/src/lib.rs nad node:sqlite. Jen pro vývoj, do appky se nedostane.
 // Data jsou v DOCHAZKA_SLOZKA, jinak v dočasné složce.
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,7 +86,10 @@ export function devBackend(): Plugin {
       fs.mkdirSync(`${root}/ulozeno`, { recursive: true });
       return `${root}/ulozeno`;
     },
-    file_write: ({ path: file, bytes }) => fs.writeFileSync(file, Buffer.from(String(bytes), 'base64')),
+    file_write({ path: file, bytes }) {
+      fs.writeFileSync(file, Buffer.from(String(bytes), 'base64'));
+      return file;
+    },
     file_show: () => null,
     // Místo okna pro výběr souboru: balicek.txt ve složce s daty, jedna
     // cesta na řádek, každé kliknutí vezme další.
@@ -107,6 +111,7 @@ export function devBackend(): Plugin {
         req.on('end', () => {
           const { cmd, args } = JSON.parse(body) as { cmd: string; args: Args };
           try {
+            if (cmd === 'pdf_make') return res.end(pdf(root, String(args['html'])));
             if (cmd === 'file_read') return res.end(fs.readFileSync(String(args['path'])));
             res.end(JSON.stringify(commands[cmd](args) ?? null));
           } catch (e) {
@@ -117,4 +122,11 @@ export function devBackend(): Plugin {
       });
     },
   };
+}
+
+// V appce tiskne WebView2, tady Edge - stejné jádro.
+function pdf(root: string, html: string): Buffer {
+  fs.writeFileSync(`${root}/tisk.html`, html);
+  execFileSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless', '--disable-gpu', '--no-pdf-header-footer', `--user-data-dir=${root}/edge`, `--print-to-pdf=${root}/tisk.pdf`, `file:///${root}/tisk.html`]);
+  return fs.readFileSync(`${root}/tisk.pdf`);
 }
