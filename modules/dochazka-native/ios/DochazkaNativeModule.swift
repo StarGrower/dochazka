@@ -201,6 +201,51 @@ public final class DochazkaNativeModule: Module {
       DeviceExtras.bluetoothAudioRoute()
     }
 
+    // --- systémové sdílení (text + víc souborů) ---
+
+    AsyncFunction("shareItems") { (text: String, paths: [String], promise: Promise) in
+      guard let controller = self.appContext?.utilities?.currentViewController() else {
+        promise.reject(NativeError("Nelze otevřít sdílení."))
+        return
+      }
+      var items: [Any] = paths.map { URL(fileURLWithPath: $0) }
+      if !text.isEmpty { items.insert(text, at: 0) }
+      let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+      // Zavolá se i po zavření bez výběru (completed = false) a může přijít
+      // víckrát (např. po zrušení uvnitř Mailu) - slib se vyřeší jen jednou,
+      // až se list opravdu zavře.
+      var settled = false
+      sheet.completionWithItemsHandler = { activity, completed, _, error in
+        if settled { return }
+        if let error = error {
+          settled = true
+          promise.reject(NativeError(error.localizedDescription))
+          return
+        }
+        if completed || activity == nil || sheet.presentingViewController == nil {
+          settled = true
+          promise.resolve(completed)
+          return
+        }
+        // Zrušeno uvnitř zvolené appky: list buď zůstal (přijde další volání),
+        // nebo se právě zavírá - ověřit po dozavření, ať JS nečeká věčně.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+          if settled || sheet.presentingViewController != nil { return }
+          settled = true
+          promise.resolve(false)
+        }
+      }
+      if let popover = sheet.popoverPresentationController {
+        popover.sourceView = controller.view
+        popover.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY, width: 0, height: 0)
+      }
+      controller.present(sheet, animated: true)
+    }.runOnQueue(.main)
+
+    Function("copyText") { (text: String) in
+      UIPasteboard.general.string = text
+    }
+
     // --- místní upozornění ---
 
     AsyncFunction("requestNotificationPermission") { (promise: Promise) in

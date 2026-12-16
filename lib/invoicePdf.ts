@@ -4,26 +4,19 @@
 // sdílí se vždy to samé. Jen když uživatel v náhledu změní volbu (příloha,
 // poznámky), vytvoří se PDF pro tohle jedno sdílení a nikam se neukládá.
 
-import { File, Paths } from 'expo-file-system';
+import { type File } from 'expo-file-system';
+import { zipSync } from 'fflate';
 
-import { invoiceFileName } from './invoiceFiles';
+import { invoiceFileName, uniqueNames } from './invoiceFiles';
 import { invoiceFontsCss } from './invoiceFonts';
 import { invoiceHtml } from './invoiceReport';
 import { getInvoice, getVersionInvoice, getVersionPdf, listInvoiceVersions, openDraft, setVersionPdf, versionsWithoutPdf } from './invoices';
 import { A4_NO_MARGINS } from './pdfPage';
-import { pdfFileFromHtml } from './shareFile';
+import { cacheFile, pdfFileFromHtml } from './shareFile';
 import type { Invoice } from './types';
 
 export async function renderInvoicePdf(inv: Invoice, withNotes = false, fileName = invoiceFileName(inv)): Promise<File> {
   return pdfFileFromHtml(invoiceHtml(inv, { mode: 'print', fontsCss: await invoiceFontsCss(), withNotes }), fileName, A4_NO_MARGINS);
-}
-
-function writeCacheFile(bytes: Uint8Array, fileName: string): File {
-  const file = new File(Paths.cache, fileName);
-  if (file.exists) file.delete();
-  file.create();
-  file.write(bytes);
-  return file;
 }
 
 // PDF verze - uložené, jinak vytvořit ze snímku a uložit. Zrušená faktura
@@ -34,7 +27,7 @@ export async function versionPdfFile(versionId: number, fileName?: string): Prom
   const name = fileName ?? invoiceFileName(inv);
   if (inv.status === 'cancelled') return renderInvoicePdf(inv, false, name);
   const stored = await getVersionPdf(versionId);
-  if (stored && stored.length > 0) return writeCacheFile(stored, name);
+  if (stored && stored.length > 0) return cacheFile(stored, name);
   const file = await renderInvoicePdf(inv, false, name);
   await setVersionPdf(versionId, await file.bytes());
   return file;
@@ -47,6 +40,30 @@ export async function currentInvoicePdf(invoiceId: number, fileName?: string): P
   if (inv.status === 'draft') return renderInvoicePdf(await openDraft(inv), false, fileName);
   const last = (await listInvoiceVersions(invoiceId)).at(-1);
   return last ? versionPdfFile(last.id, fileName) : renderInvoicePdf(inv, false, fileName);
+}
+
+// Hromadné sdílení: PDF všech vybraných faktur (platné verze). Chyba u jedné
+// ostatní nezastaví - vrátí se v `failed`.
+export async function invoicePdfs(list: Invoice[], onProgress: (done: number) => void): Promise<{ files: File[]; failed: { invoice: Invoice; error: string }[] }> {
+  const names = uniqueNames(list.map(invoiceFileName));
+  const files: File[] = [];
+  const failed: { invoice: Invoice; error: string }[] = [];
+  for (let i = 0; i < list.length; i++) {
+    onProgress(i + 1);
+    try {
+      files.push(await currentInvoicePdf(list[i].id as number, names[i]));
+    } catch (err) {
+      failed.push({ invoice: list[i], error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { files, failed };
+}
+
+// PDF už je komprimované -> jen zabalit (level 0).
+export async function zipFiles(files: File[], fileName: string): Promise<File> {
+  const entries: Record<string, Uint8Array> = {};
+  for (const f of files) entries[f.name] = await f.bytes();
+  return cacheFile(zipSync(entries, { level: 0 }), fileName);
 }
 
 let storing: Promise<void> | null = null;

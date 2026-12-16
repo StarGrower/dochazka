@@ -68,6 +68,10 @@ declare class DochazkaNativeModule extends NativeModule<DochazkaNativeEvents> {
   bluetoothAudioRoute(): string; // název Bluetooth/CarPlay výstupu, '' = žádný
   // doplněk etapy 5 - hledání adresy / obce pro místo bez přítomnosti (MapKit)
   searchPlaces(query: string, nearLatitude: number, nearLongitude: number): Promise<{ name: string; subtitle: string; latitude: number; longitude: number }[]>;
+  // --- systémové sdílení textu a víc souborů najednou (expo-sharing umí jen
+  // jeden soubor); true = uživatel sdílení dokončil, false = zavřel ---
+  shareItems(text: string, paths: string[]): Promise<boolean>;
+  copyText(text: string): void; // do schránky
   // --- místní upozornění ---
   requestNotificationPermission(): Promise<boolean>;
   getNotificationPermission(): Promise<'granted' | 'denied' | 'undetermined'>;

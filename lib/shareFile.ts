@@ -5,6 +5,8 @@ import { File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 
+import DochazkaNative from '../modules/dochazka-native/src/DochazkaNative';
+
 import { A4_REPORT, printableHtml, type PdfPage } from './pdfPage';
 
 // Název souboru bez diakritiky a zvláštních znaků.
@@ -35,11 +37,21 @@ export async function sharePdfFromHtml(html: string, baseName: string, dialogTit
   await Sharing.shareAsync(target.uri, { mimeType: 'application/pdf', dialogTitle });
 }
 
-export async function shareBytes(content: Uint8Array | string, fileName: string, mimeType: string, dialogTitle: string): Promise<void> {
+// Víc souborů a/nebo text najednou. Vrací, jestli uživatel sdílení dokončil.
+export async function shareFiles(files: File[], text = ''): Promise<boolean> {
+  return DochazkaNative.shareItems(text, files.map((f) => decodeURIComponent(f.uri.replace(/^file:\/\//, ''))));
+}
+
+export function cacheFile(content: Uint8Array | string, fileName: string): File {
   const target = new File(Paths.cache, fileName);
   if (target.exists) target.delete();
   target.create();
   target.write(content);
+  return target;
+}
+
+export async function shareBytes(content: Uint8Array | string, fileName: string, mimeType: string, dialogTitle: string): Promise<void> {
+  const target = cacheFile(content, fileName);
   await Sharing.shareAsync(target.uri, { mimeType, dialogTitle });
 }
 

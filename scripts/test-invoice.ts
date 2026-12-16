@@ -28,6 +28,8 @@ import {
   type WorkSource,
 } from '../lib/invoiceCalc';
 import { addressLines, invoiceHtml, invoicePageCount, kc2, kcInvoice, paginate } from '../lib/invoiceReport';
+import { invoiceFileName, uniqueNames } from '../lib/invoiceFiles';
+import { daysOverdue, invoicesLabel, matchesFilter, monthLabel, monthsOf, overdueLabel } from '../lib/invoiceFilter';
 import { A4_NO_MARGINS, A4_REPORT, printableHtml } from '../lib/pdfPage';
 import { dayNoteText } from '../lib/orderStats';
 import { buildSpayd, invoiceSpayd, qrSvg, spaydText } from '../lib/spayd';
@@ -375,6 +377,35 @@ const tests: Array<[string, () => void]> = [
     assert.doesNotMatch(html, /zoom|<script/);
     assert.equal(printableHtml(html, A4_NO_MARGINS), html);
     assert.match(printableHtml('<html><head></head><body>x</body></html>', A4_REPORT), /body\{margin:0!important\}<\/style><\/head>/);
+  }],
+  ['výpis: po splatnosti od dne po splatnosti, jen vystavené; filtry se kombinují', () => {
+    const inv = (status: Invoice['status'], dueDate: string, issueDate = '2026-11-22', name = 'Aleš Kalenský') => ({ status, dueDate, issueDate, client: { name, address: '', ico: '', dic: '' } });
+    assert.equal(daysOverdue(inv('issued', '2026-12-16'), '2026-12-16'), 0);
+    assert.equal(daysOverdue(inv('issued', '2026-12-15'), '2026-12-16'), 1);
+    assert.equal(daysOverdue(inv('paid', '2026-12-01'), '2026-12-16'), 0);
+    assert.equal(daysOverdue(inv('cancelled', '2026-12-01'), '2026-12-16'), 0);
+    assert.equal(daysOverdue(inv('draft', '2026-12-01'), '2026-12-16'), 0);
+    assert.equal(overdueLabel(1), '1 den po splatnosti');
+    assert.equal(overdueLabel(3), '3 dny po splatnosti');
+    assert.equal(overdueLabel(12), '12 dní po splatnosti');
+    assert.deepEqual([1, 2, 5].map(invoicesLabel), ['1 faktura', '2 faktury', '5 faktur']);
+    const f = { status: 'all' as const, month: null, client: null };
+    const late = inv('issued', '2026-12-01');
+    assert.ok(matchesFilter(late, { ...f, status: 'overdue' }, '2026-12-16'));
+    assert.ok(matchesFilter(late, { ...f, status: 'issued' }, '2026-12-16'));
+    assert.ok(matchesFilter(late, { status: 'overdue', month: '2026-11', client: 'Aleš Kalenský' }, '2026-12-16'));
+    assert.ok(!matchesFilter(late, { status: 'overdue', month: '2026-12', client: 'Aleš Kalenský' }, '2026-12-16'));
+    assert.ok(!matchesFilter(late, { ...f, client: 'Jiný' }, '2026-12-16'));
+    assert.equal(monthLabel('2026-11'), 'listopad 2026');
+    assert.deepEqual(monthsOf([late, inv('paid', '2026-12-01', '2026-12-02'), late]), ['2026-12', '2026-11']);
+  }],
+  ['názvy souborů: bez diakritiky, koncept bez čísla, stejné názvy se rozliší', () => {
+    const name = (status: Invoice['status'], client: string) => invoiceFileName({ number: '2026009', status, client: { name: client, address: '', ico: '', dic: '' } });
+    assert.equal(name('issued', 'Aleš Kalenský'), 'Faktura_2026009_Ales_Kalensky.pdf');
+    assert.equal(name('cancelled', 'Žlutý kůň, s.r.o.'), 'Faktura_2026009_Zluty_kun_s_r_o.pdf');
+    assert.equal(name('draft', 'Aleš Kalenský'), 'Faktura_KONCEPT_Ales_Kalensky.pdf');
+    assert.equal(name('issued', ''), 'Faktura_2026009.pdf');
+    assert.deepEqual(uniqueNames(['a.pdf', 'b.pdf', 'A.pdf', 'a.pdf']), ['a.pdf', 'b.pdf', 'A_2.pdf', 'a_3.pdf']);
   }],
   ['stránkování: součty na poslední straně, jinak strana navíc', () => {
     assert.deepEqual(paginate([1, 1, 1], () => 10, 25, 25, 0).map((p) => p.length), [2, 1]);
