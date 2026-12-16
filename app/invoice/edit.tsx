@@ -18,6 +18,7 @@ import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, Touc
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import DatePickerSheet from '@/components/DatePickerSheet';
+import InvoiceReminderModal from '@/components/InvoiceReminderModal';
 import InvoiceItemsEditor, { itemToRow, rowToItem, type ItemRow } from '@/components/InvoiceItemsEditor';
 import PdfPreview from '@/components/PdfPreview';
 import SafeScreen from '@/components/SafeScreen';
@@ -25,11 +26,12 @@ import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
-import { todayIso } from '@/lib/format';
+import { todayIso, toIsoDate } from '@/lib/format';
 import { versionLabel } from '@/lib/invoiceFiles';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
 import { renderInvoicePdf, storeMissingPdfs, versionPdfFile } from '@/lib/invoicePdf';
 import { daysOverdue, overdueLabel } from '@/lib/invoiceFilter';
+import { reminderText } from '@/lib/invoiceReminderText';
 import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { hasWorkLog, invoiceHtml, kcInvoice } from '@/lib/invoiceReport';
 import {
@@ -44,6 +46,7 @@ import {
   getVersionInvoice,
   invoiceNumberTaken,
   issueInvoice,
+  listInvoiceReminders,
   listInvoiceVersions,
   newInvoice,
   openDraft,
@@ -57,7 +60,7 @@ import { listClients, saveClient } from '@/lib/orders';
 import { getSettings } from '@/lib/db';
 import { ensureNotificationPermission } from '@/lib/reminders';
 import { sharePdf } from '@/lib/shareFile';
-import type { Client, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceVersion, RemainderMode } from '@/lib/types';
+import type { Client, Invoice, InvoiceParty, InvoicePayment, InvoiceRemainder, InvoiceReminder, InvoiceVersion, RemainderMode } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 const DUE_CHOICES = [7, 14, 30];
@@ -83,6 +86,8 @@ export default function InvoiceEditScreen() {
   // Oprava vystavené faktury: původní stav (pro „Zahodit změny“), null = neopravuje se.
   const [original, setOriginal] = useState<Invoice | null>(null);
   const [versions, setVersions] = useState<InvoiceVersion[]>([]);
+  const [reminders, setReminders] = useState<InvoiceReminder[]>([]);
+  const [reminderDraft, setReminderDraft] = useState<string | null>(null);
   const [previewVersion, setPreviewVersion] = useState<InvoiceVersion | null>(null);
 
   const showInvoice = (next: Invoice) => {
@@ -110,7 +115,10 @@ export default function InvoiceEditScreen() {
       }
       if (loaded.id !== null) loaded = await openDraft(loaded);
       await ensureFirstVersion(loaded);
-      if (loaded.id !== null) setVersions(await listInvoiceVersions(loaded.id));
+      if (loaded.id !== null) {
+        setVersions(await listInvoiceVersions(loaded.id));
+        setReminders(await listInvoiceReminders(loaded.id));
+      }
       showInvoice(loaded);
     })();
   }, [params.id, params.orderId]);
@@ -499,6 +507,12 @@ export default function InvoiceEditScreen() {
     );
   };
 
+  const openReminder = async () => setReminderDraft(reminderText((await getSettings()).invoiceReminderTemplate, inv));
+  const reminderSent = async () => {
+    setReminderDraft(null);
+    setReminders(await listInvoiceReminders(inv.id as number));
+  };
+
   const togglePaid = async () => {
     await setInvoicePaid(inv, inv.status !== 'paid');
     syncInvoiceReminders();
@@ -737,7 +751,29 @@ export default function InvoiceEditScreen() {
           </>
         )}
 
+        {reminders.length > 0 && !correcting && (
+          <>
+            <Text style={styles.section}>UPOMÍNKY</Text>
+            <View style={styles.group}>
+              {reminders.map((r, idx) => (
+                <TouchableOpacity key={r.id} style={[styles.field, idx > 0 && styles.fieldBorder]} onPress={() => Alert.alert(`Upomínka ${czDate(toIsoDate(new Date(r.sentAt)))}`, r.text)}>
+                  <View style={styles.itemText}>
+                    <Text style={styles.itemName}>Upomínka odeslána {czDate(toIsoDate(new Date(r.sentAt)))}</Text>
+                    {(r.withPdf || r.withQr) && <Text style={styles.itemSub}>S přílohou: {[r.withPdf && 'PDF faktury', r.withQr && 'QR platba'].filter(Boolean).join(', ')}</Text>}
+                  </View>
+                  <Text style={styles.linkText}>Text ›</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
+        )}
+
         <View style={styles.buttons}>
+          {overdue > 0 && !correcting && (
+            <TouchableOpacity style={styles.secondary} onPress={openReminder} disabled={busy}>
+              <Text style={styles.secondaryText}>POSLAT UPOMÍNKU</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity style={styles.secondary} onPress={openPreview} disabled={busy}>
             <Text style={styles.secondaryText}>NÁHLED PDF</Text>
           </TouchableOpacity>
@@ -795,6 +831,8 @@ export default function InvoiceEditScreen() {
         onSelect={setDueDate}
         onClose={() => setDuePickerOpen(false)}
       />
+
+      <InvoiceReminderModal invoice={inv} initialText={reminderDraft} onClose={() => setReminderDraft(null)} onSent={reminderSent} />
 
       <PdfPreview
         html={previewHtml}

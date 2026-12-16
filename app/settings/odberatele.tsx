@@ -12,11 +12,12 @@ import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { czIban, formatCzAccount, formatIban, parseCzAccount } from '@/lib/bankAccount';
 import { getSettings, updateSettings } from '@/lib/db';
+import { REMINDER_FIELDS } from '@/lib/invoiceReminderText';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type ProfileField = 'profileName' | 'profileIco' | 'profileDic' | 'profileAddress' | 'profilePhone' | 'profileEmail';
-type Values = Pick<AppSettings, ProfileField | 'bankAccount' | 'registryText' | 'vatPayer'> & { dueDays: string };
+type Values = Pick<AppSettings, ProfileField | 'bankAccount' | 'registryText' | 'vatPayer' | 'invoiceReminderTemplate'> & { dueDays: string };
 
 const FIELDS: { key: ProfileField; label: string; placeholder: string; keyboard?: 'number-pad' | 'phone-pad' | 'email-address'; multiline?: boolean }[] = [
   { key: 'profileName', label: 'Jméno / firma', placeholder: 'Jan Novák' },
@@ -45,6 +46,7 @@ export default function MojeUdajeScreen() {
       bankAccount: s.bankAccount,
       registryText: s.registryText,
       vatPayer: s.vatPayer,
+      invoiceReminderTemplate: s.invoiceReminderTemplate,
       dueDays: String(s.defaultDueDays),
     });
   }, []);
@@ -84,6 +86,13 @@ export default function MojeUdajeScreen() {
     const days = text !== '' && Number.isFinite(n) && n >= 0 && n <= 365 ? n : DEFAULT_SETTINGS.defaultDueDays;
     setValues((v) => (v ? { ...v, dueDays: String(days) } : v));
     await updateSettings({ defaultDueDays: days });
+  };
+
+  // Prázdný text = zpátky výchozí.
+  const saveTemplate = async (text: string) => {
+    const template = text.trim() || DEFAULT_SETTINGS.invoiceReminderTemplate;
+    setValues((v) => (v ? { ...v, invoiceReminderTemplate: template } : v));
+    await updateSettings({ invoiceReminderTemplate: template });
   };
 
   const parsed = values.bankAccount.trim() ? parseCzAccount(values.bankAccount) : null;
@@ -178,6 +187,22 @@ export default function MojeUdajeScreen() {
           inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
         />
         <Text style={styles.hint}>Tiskne se drobně pod dodavatelem - doplň název živnostenského úřadu.</Text>
+
+        <Text style={styles.label}>Text upomínky</Text>
+        <TextInput
+          style={[styles.input, styles.inputMultiline]}
+          value={values.invoiceReminderTemplate}
+          onChangeText={(t) => setValues((v) => (v ? { ...v, invoiceReminderTemplate: t } : v))}
+          onBlur={() => saveTemplate(values.invoiceReminderTemplate)}
+          multiline
+          inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
+        />
+        <Text style={styles.hint}>Doplní se samo: {REMINDER_FIELDS.join(' ')}. Bez čísla účtu se věta s {'{ucet}'} vynechá.</Text>
+        {values.invoiceReminderTemplate !== DEFAULT_SETTINGS.invoiceReminderTemplate && (
+          <TouchableOpacity onPress={() => saveTemplate('')} hitSlop={6}>
+            <Text style={styles.reset}>Vrátit výchozí text ›</Text>
+          </TouchableOpacity>
+        )}
       </ScrollView>
     </SafeScreen>
   );
@@ -187,6 +212,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 32, gap: 10 },
   hint: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12), marginBottom: 4 },
+  reset: { color: colors.accent, fontFamily: fonts.bodySemiBold, fontSize: fs(13), paddingVertical: 4 },
   error: { color: colors.danger, fontFamily: fonts.body, fontSize: fs(13), marginBottom: 4 },
   section: { color: colors.textMuted, fontFamily: fonts.headingBold, fontSize: fs(14), letterSpacing: 1.1, marginTop: 14 },
   label: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(14), marginTop: 4 },

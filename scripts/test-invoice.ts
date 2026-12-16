@@ -4,6 +4,7 @@
 // Číslo účtu 19-2000145399/0800 je ukázkové ze specifikace QR Platby.
 
 import assert from 'node:assert/strict';
+import { unzlibSync } from 'fflate';
 
 import { czIban, formatCzAccount, formatIban, ibanFromSetting, ibanValid, mod11Ok, parseCzAccount } from '../lib/bankAccount';
 import {
@@ -30,9 +31,11 @@ import {
 import { addressLines, invoiceHtml, invoicePageCount, kc2, kcInvoice, paginate } from '../lib/invoiceReport';
 import { invoiceFileName, uniqueNames } from '../lib/invoiceFiles';
 import { daysOverdue, invoicesLabel, matchesFilter, monthLabel, monthsOf, overdueLabel } from '../lib/invoiceFilter';
+import { reminderText } from '../lib/invoiceReminderText';
+import { qrPng } from '../lib/qrPng';
 import { A4_NO_MARGINS, A4_REPORT, printableHtml } from '../lib/pdfPage';
 import { dayNoteText } from '../lib/orderStats';
-import { buildSpayd, invoiceSpayd, qrSvg, spaydText } from '../lib/spayd';
+import { buildSpayd, invoiceSpayd, qrModules, qrSvg, spaydText } from '../lib/spayd';
 import { DEFAULT_SETTINGS, type Invoice } from '../lib/types';
 
 // Faktura jako v předloze: zakázka Veselá, ruční práce 20,5 h × 350 Kč.
@@ -398,6 +401,40 @@ const tests: Array<[string, () => void]> = [
     assert.ok(!matchesFilter(late, { ...f, client: 'Jiný' }, '2026-12-16'));
     assert.equal(monthLabel('2026-11'), 'listopad 2026');
     assert.deepEqual(monthsOf([late, inv('paid', '2026-12-01', '2026-12-02'), late]), ['2026-12', '2026-11']);
+  }],
+  ['upomínka: výchozí text přesně podle zadání; bez účtu vypadne věta s účtem; vlastní šablona', () => {
+    const inv = sampleInvoice({ number: '2026009', totalKc: 20562, dueDate: '2026-12-23', payment: 'transfer' });
+    const supplier = { ...inv.supplier, name: 'Filip Kalenský', bankAccount: '19-2000145399/0800' };
+    const t = DEFAULT_SETTINGS.invoiceReminderTemplate;
+    assert.equal(
+      reminderText(t, { ...inv, supplier }),
+      'Dobrý den, dovoluji si připomenout fakturu č. 2026009 na 20 562 Kč se splatností 23. 12. 2026, kterou zatím neevidujeme jako uhrazenou. Číslo účtu 19-2000145399/0800, VS 2026009. Pokud už je zaplaceno, považujte zprávu za bezpředmětnou. Děkuji, Filip Kalenský'
+    );
+    const without = reminderText(t, { ...inv, supplier: { ...supplier, bankAccount: '' } });
+    assert.match(without, /uhrazenou\. Pokud už je/);
+    assert.doesNotMatch(without, /účtu/);
+    assert.doesNotMatch(reminderText(t, { ...inv, supplier, payment: 'cash' }), /účtu/);
+    assert.equal(reminderText('{cislo}: {castka} {neznam}', { ...inv, supplier }), '2026009: 20 562 Kč {neznam}');
+  }],
+  ['QR jako PNG: platný obrázek, moduly sedí s QR na faktuře, bílý okraj 4 moduly', () => {
+    const text = 'SPD*1.0*ACC:CZ6508000000192000145399*AM:20562.00*CC:CZK*RN:FILIP KALENSKY*PT:IP*MSG:FAKTURA 2026009*X-VS:2026009';
+    const png = qrPng(text);
+    assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    const view = new DataView(png.buffer);
+    const size = view.getUint32(16);
+    const modules = qrModules(text);
+    assert.equal(size, (modules.size + 8) * 12);
+    const raw = unzlibSync(png.slice(41, 41 + view.getUint32(33)));
+    const stride = 1 + Math.ceil(size / 8);
+    const white = (m: number, n: number) => {
+      const [x, y] = [m * 12 + 6, n * 12 + 6];
+      return (raw[y * stride + 1 + (x >> 3)] & (0x80 >> (x & 7))) !== 0;
+    };
+    for (let y = 0; y < modules.size + 8; y++)
+      for (let x = 0; x < modules.size + 8; x++) {
+        const inside = x >= 4 && y >= 4 && x < modules.size + 4 && y < modules.size + 4;
+        assert.equal(white(x, y), !(inside && modules.get(y - 4, x - 4)));
+      }
   }],
   ['názvy souborů: bez diakritiky, koncept bez čísla, stejné názvy se rozliší', () => {
     const name = (status: Invoice['status'], client: string) => invoiceFileName({ number: '2026009', status, client: { name: client, address: '', ico: '', dic: '' } });

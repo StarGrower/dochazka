@@ -51,6 +51,7 @@ import type {
   InvoiceParty,
   InvoicePayment,
   InvoiceRemainder,
+  InvoiceReminder,
   InvoiceStatus,
   InvoiceSupplier,
   InvoiceVersion,
@@ -581,6 +582,24 @@ export async function setInvoicePaid(inv: Invoice, paid: boolean): Promise<void>
     const open = await db.getFirstAsync<{ c: number }>("SELECT COUNT(*) as c FROM invoice_batches WHERE order_id = ? AND status = 'invoiced' AND is_deleted = 0", [inv.orderId]);
     if (paid && open?.c === 0) await db.runAsync("UPDATE orders SET status = 'paid' WHERE id = ? AND status = 'invoiced'", [inv.orderId]);
   }
+}
+
+// --- upomínky (historie u faktury) ---
+
+export async function addInvoiceReminder(invoiceId: number, text: string, withPdf: boolean, withQr: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('INSERT INTO invoice_reminders (invoice_id, sent_at, text, with_pdf, with_qr) VALUES (?, ?, ?, ?, ?)', [
+    invoiceId, new Date().toISOString(), text, withPdf ? 1 : 0, withQr ? 1 : 0,
+  ]);
+}
+
+export async function listInvoiceReminders(invoiceId: number): Promise<InvoiceReminder[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: number; sentAt: string; text: string; withPdf: number; withQr: number }>(
+    'SELECT id, sent_at as sentAt, text, with_pdf as withPdf, with_qr as withQr FROM invoice_reminders WHERE invoice_id = ? ORDER BY sent_at DESC, id DESC',
+    [invoiceId]
+  );
+  return rows.map((r) => ({ ...r, withPdf: r.withPdf === 1, withQr: r.withQr === 1 }));
 }
 
 // Smazání konceptu (koncept číslo nemá, nic se neztratí).

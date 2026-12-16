@@ -63,10 +63,13 @@ export function invoiceSpayd(inv: { number: string; totalKc: number; payment: st
   return buildSpayd({ iban: inv.supplier.iban, amountKc: inv.totalKc, name: inv.supplier.name, vs: inv.number, message: `FAKTURA ${inv.number}` });
 }
 
+// Moduly QR kódu (korekce M) - stejné pro SVG v PDF i PNG k upomínce.
+export const qrModules = (text: string) => QRCode.create(text, { errorCorrectionLevel: 'M' }).modules;
+
 // Čtvercové SVG (viewBox v modulech, bez okrajů - okraj dělá rámeček v
 // PDF). Tmavé moduly jako jedna cesta, ostré hrany.
 export function qrSvg(text: string, sizeCss: string): string {
-  const { modules } = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const modules = qrModules(text);
   const n = modules.size;
   let d = '';
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (modules.get(y, x)) d += `M${x} ${y}h1v1h-1z`;

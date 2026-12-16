@@ -1537,6 +1537,7 @@ const SETTINGS_KEYS: { [K in keyof AppSettings]: string } = {
   vatPayer: 'vat_payer',
   registryText: 'registry_text',
   invoiceOverdueReminders: 'invoice_overdue_reminders',
+  invoiceReminderTemplate: 'invoice_reminder_template',
   routeTrackingEnabled: 'route_tracking_enabled',
   routeQuality: 'route_quality',
   minTripMeters: 'min_trip_meters',

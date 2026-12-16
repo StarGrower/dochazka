@@ -318,6 +318,14 @@ export interface InvoiceVersion {
   hasPdf: boolean;
 }
 
+export interface InvoiceReminder {
+  id: number;
+  sentAt: string; // ISO
+  text: string;
+  withPdf: boolean;
+  withQr: boolean;
+}
+
 // Pracovník / řidič (etapy 5-7, doplněk "práce mimo moje pobyty").
 export interface Person {
   id: number;
@@ -433,6 +441,7 @@ export interface AppSettings {
   vatPayer: boolean; // vypnuto = na faktuře "Nejsem plátce DPH."
   registryText: string; // zápis v rejstříku (pod dodavatelem na faktuře)
   invoiceOverdueReminders: boolean; // upozornění den a 8 dní po splatnosti (lib/invoiceReminders.ts)
+  invoiceReminderTemplate: string; // text upomínky se zástupnými {cislo}, {castka}, … (lib/invoiceReminderText.ts)
   // --- Trasy jízd (etapa 3) ---
   routeTrackingEnabled: boolean; // GPS během přejezdu (jen úsporný režim)
   routeQuality: RouteQuality;
@@ -486,6 +495,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   vatPayer: false,
   registryText: 'Fyzická osoba zapsaná v živnostenském rejstříku.',
   invoiceOverdueReminders: true,
+  invoiceReminderTemplate:
+    'Dobrý den, dovoluji si připomenout fakturu č. {cislo} na {castka} se splatností {splatnost}, kterou zatím neevidujeme jako uhrazenou. Číslo účtu {ucet}, VS {vs}. Pokud už je zaplaceno, považujte zprávu za bezpředmětnou. Děkuji, {jmeno}',
   routeTrackingEnabled: true,
   routeQuality: 'economical',
   minTripMeters: 300,

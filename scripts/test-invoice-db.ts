@@ -234,6 +234,13 @@ async function main() {
       assert.deepEqual((await invoices.getInvoice(id))!.workNotes, draft.workNotes);
       assert.ok((draft.workNotes ?? []).length > 0);
     }],
+    ['upomínky: historie u faktury, nejnovější první', async () => {
+      const inv = (await invoices.listInvoices()).find((i) => i.status === 'issued' || i.status === 'paid')!;
+      await invoices.addInvoiceReminder(inv.id!, 'První', false, true);
+      await invoices.addInvoiceReminder(inv.id!, 'Druhá', true, false);
+      const list = await invoices.listInvoiceReminders(inv.id!);
+      assert.deepEqual(list.map((r) => [r.text, r.withPdf, r.withQr]), [['Druhá', true, false], ['První', false, true]]);
+    }],
     ['splatnost: upozornění v 8:00 den po splatnosti a za 7 dní; zaplacení, oprava, vypnutí, obnova', async () => {
       const at = (iso: string, h = 8) => new Date(`${iso}T${String(h).padStart(2, '0')}:00:00`).getTime();
       const base = { id: 9, number: '2026009', status: 'issued' as const, dueDate: '2026-12-23', totalKc: 20562, client: { name: 'Aleš Kalenský', address: '', ico: '', dic: '' } };
