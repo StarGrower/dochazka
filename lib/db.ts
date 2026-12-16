@@ -29,6 +29,7 @@
 import * as SQLite from 'expo-sqlite';
 import { paletteColorAt } from '@/theme';
 import { localDayBounds } from './dayTimeline';
+import { SYNC_ENTITIES, SYNC_IDENTITY_SQL, SYNC_TABLES_SQL, syncTriggersSql, UUID_SQL } from './syncSchema';
 import type {
   AppSettings,
   CategoryKind,
@@ -49,6 +50,7 @@ import type {
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
 import type { EngineEvent, EngineVisitSource, LocationEventKind } from './visitEngine';
+import { matchVisits } from './visitMatch';
 
 const DB_NAME = 'dochazka.db';
 
@@ -220,7 +222,7 @@ async function migrateAddCategoryKind(db: SQLite.SQLiteDatabase): Promise<void> 
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -230,6 +232,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 9) return 'dochazka-zaloha-pred-upravou-fakturace.db';
   if (fromVersion === 10) return 'dochazka-zaloha-pred-poznamkami.db';
   if (fromVersion === 11) return 'dochazka-zaloha-pred-opravami-faktur.db';
+  if (fromVersion === 12) return 'dochazka-zaloha-pred-prenosem.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -300,6 +303,10 @@ async function runVersionedMigrations(db: SQLite.SQLiteDatabase, hadExistingDb: 
   if (version < 12) {
     await migrateV12InvoiceVersions(db);
     await db.execAsync('PRAGMA user_version = 12');
+  }
+  if (version < 13) {
+    await migrateV13Sync(db);
+    await db.execAsync('PRAGMA user_version = 13');
   }
 }
 
@@ -592,8 +599,6 @@ async function migrateV4Reminders(db: SQLite.SQLiteDatabase): Promise<void> {
 // + etapy 5 (zakázky), 6 (stroje, servis, tankování) a 7 (kniha jízd).
 // Jen nové tabulky a sloupce; stávající data beze změny, jen doplněné
 // uuid/autor (příprava na sdílení v etapě 8) a počitadlo u strojů.
-const UUID_SQL = 'lower(hex(randomblob(16)))';
-
 // Tabulky, které dostanou uuid / updated_at / author_id (etapa 8).
 const SYNC_TABLES = ['day_work_records', 'trips', 'places', 'work_categories', 'visits'] as const;
 
@@ -1043,6 +1048,18 @@ async function migrateV12InvoiceVersions(db: SQLite.SQLiteDatabase): Promise<voi
     CREATE INDEX IF NOT EXISTS idx_invoice_reminders_invoice ON invoice_reminders (invoice_id);
     DELETE FROM settings WHERE key = 'default_due_days' AND value = '14';
   `);
+}
+
+// Migrace v13 - podklady pro přenos do počítače (lib/syncSchema.ts). Jen
+// přidává: updated_at tam, kde chyběl, tabulky sync_* a triggery (čas změny,
+// stopa po smazaném záznamu), identitu zařízení. `places.coords_hidden` =
+// místo přišlo v přenosu bez souřadnic (použije až import).
+async function migrateV13Sync(db: SQLite.SQLiteDatabase): Promise<void> {
+  await db.execAsync(SYNC_TABLES_SQL);
+  for (const { table } of SYNC_ENTITIES) await addColumnIfMissing(db, table, 'updated_at', 'TEXT');
+  await addColumnIfMissing(db, 'places', 'coords_hidden', 'INTEGER NOT NULL DEFAULT 0');
+  await db.execAsync(syncTriggersSql());
+  await db.execAsync(SYNC_IDENTITY_SQL);
 }
 
 async function migrateV8Duplicates(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -1591,27 +1608,53 @@ export async function addRecentCustomColor(hex: string): Promise<void> {
 
 // --- reset (Nastavení -> Aplikace -> "Smazat všechna data") ---
 
+// Smaže opravdu všechno (i zakázky, odběratele, faktury, lidi, tankování) -
+// seznam tabulek se bere z databáze, ať na žádnou novou nejde zapomenout.
+// Zůstává jen to, co v databázi není: heslo pro přenos a klíč záloh v
+// Klíčence a zašifrované zálohy ve složce, kterou si uživatel vybral.
+//
+// NETRIVIÁLNÍ ROZHODNUTÍ - nesmí po sobě nechat tombstony, jinak by další
+// přenos smazal data i v počítači. Databáze dostane nové ID zařízení, takže
+// pro počítač je to prázdné nové zařízení.
 export async function wipeAllData(): Promise<void> {
   const db = await getDb();
-  await db.execAsync(`
-    DELETE FROM day_work_records;
-    DELETE FROM day_notes;
-    DELETE FROM day_initialized;
-    DELETE FROM work_categories;
-    DELETE FROM settings;
-    DELETE FROM places;
-    DELETE FROM visits;
-    DELETE FROM location_points;
-    DELETE FROM debug_log;
-    DELETE FROM location_events;
-    DELETE FROM geocode_cache;
-    DELETE FROM day_work_records_removed;
-    DELETE FROM trips;
-    DELETE FROM route_points;
-    DELETE FROM place_suggestions;
-    DELETE FROM reminder_state;
-  `);
+  // Kopie databáze z doby před aktualizacemi (viz backupDatabase).
+  const copies = (await db.getAllAsync<{ name: string }>("SELECT substr(key, 17) as name FROM settings WHERE key LIKE 'internal.backup.%.db'")).map((r) => r.name);
+  const tables = (await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).map((t) => t.name);
+  // nejdřív tabulky s cizím klíčem na jiné
+  const first = ['day_work_records', 'visits'];
+  const ordered = [...first, ...tables.filter((t) => !first.includes(t) && t !== 'sync_state')];
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.execAsync(`
+      INSERT OR REPLACE INTO sync_state (key, value) VALUES ('triggers_off', '1');
+      ${ordered.map((t) => `DELETE FROM ${t};`).join('\n')}
+      DELETE FROM sync_state;
+      ${SYNC_IDENTITY_SQL}
+      INSERT INTO people (id, name, is_me) VALUES (1, 'Já', 1);
+    `);
+  });
   await seedDefaultCategories(db);
+  await seedMachineTemplates(db);
+  // Uvolněné stránky souboru ještě obsahují stará data; VACUUM je přepíše
+  // jen ve WAL, do hlavního souboru se to dostane až checkpointem.
+  await db.execAsync('VACUUM').catch(() => {});
+  await db.execAsync('PRAGMA wal_checkpoint(TRUNCATE)').catch(() => {});
+  for (const name of copies) await SQLite.deleteDatabaseAsync(name).catch(() => {}); // soubor už nemusí existovat
+}
+
+// --- identita pro přenos (migrace v13) ---
+
+export async function getSyncState(): Promise<{ deviceId: string; branchId: string; exportSeq: number }> {
+  const db = await getDb();
+  const rows = new Map((await db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM sync_state')).map((r) => [r.key, r.value]));
+  return { deviceId: rows.get('device_id') ?? '', branchId: rows.get('branch_id') ?? '', exportSeq: Number(rows.get('export_seq') ?? 0) };
+}
+
+// Pořadí balíčku v rámci větve - druhá strana podle něj pozná starší balíček.
+export async function nextExportSeq(): Promise<number> {
+  const db = await getDb();
+  await db.runAsync("UPDATE sync_state SET value = CAST(value AS INTEGER) + 1 WHERE key = 'export_seq'");
+  return (await getSyncState()).exportSeq;
 }
 
 // --- uložená místa (etapa 2, ČÁST B) ---
@@ -1830,11 +1873,32 @@ export async function replaceDerivedVisits(
 ): Promise<void> {
   const db = await getDb();
   await db.withExclusiveTransactionAsync(async (txn) => {
-    await txn.runAsync(
-      `DELETE FROM visits WHERE is_deleted = 0 AND source != 'manual' ${fromIso ? 'AND start_at >= ?' : ''}`,
-      fromIso ? [fromIso] : []
-    );
-    for (const v of visits) {
+    // Odpovídající pobyt si nechá řádek i uuid (lib/visitMatch.ts) - jinak by
+    // se při přenosu do počítače každý přepočtený pobyt zdvojil.
+    const existing = (
+      await txn.getAllAsync<VisitRow>(
+        `SELECT * FROM visits WHERE is_deleted = 0 AND source != 'manual' ${fromIso ? 'AND start_at >= ?' : ''} ORDER BY start_at, id`,
+        fromIso ? [fromIso] : []
+      )
+    ).map(mapVisit);
+    const match = matchVisits(existing, visits);
+    for (const i of match.remove) await txn.runAsync('DELETE FROM visits WHERE id = ?', [existing[i].id]);
+    for (const k of match.keep) {
+      const was = existing[k.existing];
+      const v = visits[k.next];
+      if (
+        was.placeId === v.placeId && was.unknownLatitude === v.unknownLatitude && was.unknownLongitude === v.unknownLongitude &&
+        was.startAt === v.startAt && was.endAt === v.endAt && was.source === v.source && was.startUncertain === v.startUncertain
+      ) {
+        continue;
+      }
+      await txn.runAsync(
+        `UPDATE visits SET place_id = ?, unknown_latitude = ?, unknown_longitude = ?, start_at = ?, end_at = ?, source = ?, start_uncertain = ?
+         WHERE id = ?`,
+        [v.placeId, v.unknownLatitude, v.unknownLongitude, v.startAt, v.endAt, v.source, v.startUncertain ? 1 : 0, was.id]
+      );
+    }
+    for (const v of match.insert.map((j) => visits[j])) {
       await txn.runAsync(
         `INSERT INTO visits (place_id, unknown_latitude, unknown_longitude, start_at, end_at, source, start_uncertain)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,

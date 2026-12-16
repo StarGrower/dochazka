@@ -21,6 +21,8 @@ function wrap(db, path) {
   return api;
 }
 
+exports.deleteDatabaseAsync = async (name) => require('node:fs').unlinkSync(`${dir}/${name}`);
+
 exports.openDatabaseAsync = async (name) => {
   const path = `${dir}/${name}`;
   return wrap(new DatabaseSync(path), path);

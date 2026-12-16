@@ -34,6 +34,7 @@ import {
   parseRecoveryKey,
 } from './backupKey';
 import { toIsoDate } from './format';
+import { NEW_SYNC_BRANCH_SQL } from './syncSchema';
 import { FONT_SCALE_STORAGE_KEY } from '@/theme';
 
 const PRE_MIGRATION_PREFIX = 'Dochazka-pred-migraci-';
@@ -261,6 +262,17 @@ export async function performRestore(preview: RestorePreview): Promise<void> {
     // Bez složky aspoň místní kopie vedle DB.
     const dbPath = await getDatabasePath();
     await snapshotDatabaseTo(`${dbPath.substring(0, dbPath.lastIndexOf('/'))}/dochazka-pred-obnovou-${Date.now()}.db`);
+  }
+  // Obnovená data se rozejdou s tím, co už je v počítači -> nová větev
+  // (přenos pak rozdíly ukáže, starý stav nic tiše nepřepíše). Záloha ze
+  // starší verze tabulku nemá, identitu dostane při migraci.
+  const cut = preview.tempDbPath.lastIndexOf('/');
+  const restored = await SQLite.openDatabaseAsync(preview.tempDbPath.slice(cut + 1), undefined, preview.tempDbPath.slice(0, cut));
+  try {
+    const has = await restored.getFirstAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'");
+    if (has) await restored.execAsync(NEW_SYNC_BRANCH_SQL);
+  } finally {
+    await restored.closeAsync();
   }
   const dbPath = await getDatabasePath();
   await closeDatabaseForRestore();
