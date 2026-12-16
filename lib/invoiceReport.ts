@@ -21,7 +21,7 @@
 import { formatIban } from './bankAccount';
 import { czDate, czDateWithWeekday, daysLabel, formatDecimal, itemTotal, periodLabel, quantityTotalsLabel, summarizeWorkLog, workLogRate, type WorkLogGroup } from './invoiceCalc';
 import { formatKc, formatQuantity } from './format';
-import { buildSpayd, qrSvg } from './spayd';
+import { invoiceSpayd, qrSvg } from './spayd';
 import type { Invoice, InvoiceItem, InvoiceParty, WorkLogNote, WorkLogRow } from './types';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
@@ -175,8 +175,8 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
     : '';
   const qr = (() => {
     if (!bank) return '';
-    if (iban) {
-      const spayd = buildSpayd({ iban, amountKc: total, vs: inv.number, dueDate: inv.dueDate, message: `Faktura ${inv.number}` });
+    const spayd = invoiceSpayd(inv);
+    if (spayd) {
       return `<div class="qr"><div class="box">${qrSvg(spayd, '100%')}</div><div class="cap">QR Platba</div></div>`;
     }
     // Bez účtu se QR nekreslí; v náhledu upozornění, v PDF nic.

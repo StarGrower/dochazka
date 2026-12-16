@@ -2,9 +2,11 @@
 // faktury. Generuje se OFFLINE knihovnou `qrcode` (je v projektu jako
 // závislost react-native-qrcode-svg), korekce chyb M.
 //
-// SPD*1.0*ACC:{IBAN}*AM:{částka}*CC:CZK*X-VS:{VS}*DT:{RRRRMMDD}*MSG:{zpráva}
+// Přesné pořadí polí (ověřené v bance):
+// SPD*1.0*ACC:{IBAN}*AM:{částka}*CC:CZK*RN:{JMÉNO}*PT:IP*MSG:FAKTURA {číslo}*X-VS:{VS}
 // - částka s tečkou a 2 desetinnými místy
-// - hodnoty bez "*" (oddělovač polí), zpráva bez diakritiky, max 60 znaků
+// - PT:IP = okamžitá platba; datum splatnosti (DT) se do QR nedává
+// - RN (dodavatel) a MSG VELKÝMI bez diakritiky a "*", max 35 / 60 znaků
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QRCode = require('qrcode') as {
@@ -14,19 +16,27 @@ const QRCode = require('qrcode') as {
 export interface SpaydInput {
   iban: string;
   amountKc: number;
+  name: string; // jméno dodavatele (RN), '' = pole se vynechá
   vs: string;
-  dueDate: string; // YYYY-MM-DD
   message: string;
 }
 
 export function stripDiacritics(s: string): string {
-  return s.normalize('NFD').replace(/[̀-ͯ]/g, '');
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
 const clean = (s: string) => s.replace(/\*/g, '').trim();
 
-export function spaydMessage(text: string): string {
-  return clean(stripDiacritics(text)).slice(0, 60);
+// Text do QR: VELKÝMI, bez diakritiky, jen běžné znaky, bez "*".
+export function spaydText(text: string, max: number): string {
+  return stripDiacritics(text)
+    .toUpperCase()
+    .replace(/[^\x20-\x7e]+/g, ' ')
+    .replace(/\*/g, '')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim();
 }
 
 export function buildSpayd(p: SpaydInput): string {
@@ -37,12 +47,20 @@ export function buildSpayd(p: SpaydInput): string {
     `AM:${(Math.round(p.amountKc * 100) / 100).toFixed(2)}`,
     'CC:CZK',
   ];
+  const name = spaydText(p.name, 35);
+  if (name) fields.push(`RN:${name}`);
+  fields.push('PT:IP');
+  const msg = spaydText(p.message, 60);
+  if (msg) fields.push(`MSG:${msg}`);
   const vs = clean(p.vs);
   if (vs) fields.push(`X-VS:${vs}`);
-  fields.push(`DT:${p.dueDate.replace(/-/g, '')}`);
-  const msg = spaydMessage(p.message);
-  if (msg) fields.push(`MSG:${msg}`);
   return fields.join('*');
+}
+
+// QR faktury - stejné pro PDF i obrázek k upomínce; null = bez účtu / hotově.
+export function invoiceSpayd(inv: { number: string; totalKc: number; payment: string; supplier: { name: string; iban: string | null } }): string | null {
+  if (inv.payment !== 'transfer' || !inv.supplier.iban) return null;
+  return buildSpayd({ iban: inv.supplier.iban, amountKc: inv.totalKc, name: inv.supplier.name, vs: inv.number, message: `FAKTURA ${inv.number}` });
 }
 
 // Čtvercové SVG (viewBox v modulech, bez okrajů - okraj dělá rámeček v

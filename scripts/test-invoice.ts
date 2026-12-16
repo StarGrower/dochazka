@@ -27,7 +27,7 @@ import {
 } from '../lib/invoiceCalc';
 import { addressLines, invoiceHtml, invoicePageCount, kc2, kcInvoice, paginate } from '../lib/invoiceReport';
 import { dayNoteText } from '../lib/orderStats';
-import { buildSpayd, qrSvg, spaydMessage } from '../lib/spayd';
+import { buildSpayd, invoiceSpayd, qrSvg, spaydText } from '../lib/spayd';
 import type { Invoice } from '../lib/types';
 
 // Faktura jako v předloze: zakázka Veselá, ruční práce 20,5 h × 350 Kč.
@@ -124,20 +124,32 @@ const tests: Array<[string, () => void]> = [
     assert.equal(ibanFromSetting('19-2000145398/0800'), null);
     assert.equal(ibanFromSetting('19-2000145399/0800'), 'CZ6508000000192000145399');
   }],
-  ['SPAYD 1.0: přesný tvar', () => {
-    const s = buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: 7175, vs: '2026001', dueDate: '2026-11-11', message: 'Faktura 2026001' });
-    assert.equal(s, 'SPD*1.0*ACC:CZ6508000000192000145399*AM:7175.00*CC:CZK*X-VS:2026001*DT:20261111*MSG:Faktura 2026001');
+  ['SPAYD 1.0: vzor ze zadání znak po znaku', () => {
+    assert.equal(
+      buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: 20562, name: 'Filip Kalenský', vs: '2026009', message: 'Faktura 2026009' }),
+      'SPD*1.0*ACC:CZ6508000000192000145399*AM:20562.00*CC:CZK*RN:FILIP KALENSKY*PT:IP*MSG:FAKTURA 2026009*X-VS:2026009'
+    );
+    // i z celé faktury (účet z Nastavení -> IBAN)
+    const inv = sampleInvoice({ number: '2026009', totalKc: 20562 });
+    inv.supplier.iban = ibanFromSetting('19-2000145399/0800');
+    assert.equal(invoiceSpayd(inv), 'SPD*1.0*ACC:CZ6508000000192000145399*AM:20562.00*CC:CZK*RN:FILIP KALENSKY*PT:IP*MSG:FAKTURA 2026009*X-VS:2026009');
+    assert.equal(invoiceSpayd({ ...inv, payment: 'cash' }), null);
+    assert.equal(invoiceSpayd({ ...inv, supplier: { ...inv.supplier, iban: null } }), null);
   }],
-  ['SPAYD: částka na 2 místa s tečkou, zpráva bez diakritiky a hvězdiček, max 60 znaků', () => {
-    const s = buildSpayd({ iban: 'CZ65 0800 0000 1920 0014 5399', amountKc: 1234.5, vs: '12*3', dueDate: '2026-01-02', message: 'Příliš žluťoučký kůň * úpěl ďábelské ódy a ještě něco navíc dlouhého' });
+  ['SPAYD: částka, velká písmena bez diakritiky a hvězdiček, RN max 35, MSG max 60, bez DT', () => {
+    const long = 'Příliš žluťoučký kůň * úpěl ďábelské ódy a ještě něco navíc dlouhého';
+    const s = buildSpayd({ iban: 'CZ65 0800 0000 1920 0014 5399', amountKc: 1234.5, name: long, vs: '12*3', message: long });
+    assert.deepEqual(s.split('*').map((f) => f.split(':')[0]), ['SPD', '1.0', 'ACC', 'AM', 'CC', 'RN', 'PT', 'MSG', 'X-VS']);
     assert.match(s, /\*AM:1234\.50\*/);
-    assert.match(s, /\*X-VS:123\*/);
-    const msg = s.split('*MSG:')[1];
-    assert.equal(msg, spaydMessage('Příliš žluťoučký kůň * úpěl ďábelské ódy a ještě něco navíc dlouhého'));
-    assert.ok(msg.length <= 60);
-    assert.ok(!/[^\x20-\x7e]/.test(msg), msg);
-    assert.ok(msg.startsWith('Prilis zlutoucky kun'));
-    assert.equal(buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: 0.005, vs: '1', dueDate: '2026-01-02', message: '' }).split('*')[3], 'AM:0.01');
+    assert.match(s, /\*X-VS:123$/);
+    assert.doesNotMatch(s, /DT:/);
+    assert.ok(!/[^\x20-\x7e]/.test(s), s);
+    const rn = /\*RN:([^*]*)/.exec(s)![1];
+    const msg = /\*MSG:([^*]*)/.exec(s)![1];
+    assert.equal(rn, 'PRILIS ZLUTOUCKY KUN UPEL DABELSKE');
+    assert.ok(rn.length <= 35 && msg.length <= 60);
+    assert.equal(msg, spaydText(long, 60));
+    assert.equal(buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: 0.005, name: '', vs: '1', message: '' }), 'SPD*1.0*ACC:CZ6508000000192000145399*AM:0.01*CC:CZK*PT:IP*X-VS:1');
   }],
   ['QR kód: offline SVG, korekce M', () => {
     const svg = qrSvg('SPD*1.0*ACC:CZ6508000000192000145399*AM:7175.00*CC:CZK', '3cm');
@@ -282,8 +294,8 @@ const tests: Array<[string, () => void]> = [
     assert.match(html, /6,5\u00A0h/);
     assert.match(html, /2,25\u00A0m³/);
     assert.match(html, /10\u00A0730,90\u00A0Kč/);
-    const spayd = buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: total, vs: inv.number, dueDate: inv.dueDate, message: `Faktura ${inv.number}` });
-    assert.match(spayd, /\*AM:10730\.90\*/);
+    const spayd = invoiceSpayd(inv);
+    assert.match(spayd!, /\*AM:10730\.90\*/);
     assert.equal(hoursMismatch(items, null), null);
   }],
   ['vodoznak: koncept KONCEPT, zrušená ZRUŠENO, vystavená bez nápisu, na každé straně', () => {
@@ -321,7 +333,7 @@ const tests: Array<[string, () => void]> = [
     assert.equal(dayNoteText(' Den ', ['Zakázka', 'Den']), 'Den\nZakázka');
     assert.equal(dayNoteText(undefined, []), '');
   }],
-  ['splatnost: dny <-> datum, posun s datem vystavení, QR s datem splatnosti', () => {
+  ['splatnost: dny <-> datum, posun s datem vystavení', () => {
     assert.equal(daysBetweenIso('2026-10-28', '2026-11-11'), 14);
     assert.equal(daysBetweenIso('2026-10-20', '2026-10-30'), 10); // přes změnu času 25. 10.
     assert.equal(daysBetweenIso('2026-10-28', '2026-10-27'), -1);
@@ -330,7 +342,6 @@ const tests: Array<[string, () => void]> = [
     assert.equal(addDaysIso('2026-11-02', 14), '2026-11-16');
     const inv = sampleInvoice({ dueDays: 10, dueDate: '2026-11-07' });
     assert.match(invoiceHtml(inv, { mode: 'print' }), /7\. 11\. 2026/);
-    assert.match(buildSpayd({ iban: 'CZ6508000000192000145399', amountKc: 100, vs: '1', dueDate: inv.dueDate, message: 'x' }), /\*DT:20261107\*/);
   }],
   ['stránkování: součty na poslední straně, jinak strana navíc', () => {
     assert.deepEqual(paginate([1, 1, 1], () => 10, 25, 25, 0).map((p) => p.length), [2, 1]);
