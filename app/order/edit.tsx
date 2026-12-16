@@ -7,6 +7,7 @@ import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
+import ClientFields from '@/components/ClientFields';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import { ORDER_STATUS_LABEL } from '@/components/OrderBadge';
@@ -181,20 +182,7 @@ export default function OrderEditScreen() {
           <Chip label="+ Nový" on={!!newClient} onPress={() => setNewClient({ name: '', ico: '', dic: '', address: '', note: '' })} />
         </View>
         {newClient && (
-          <View style={styles.box}>
-            {(['name', 'ico', 'dic', 'address'] as const).map((field) => (
-              <TextInput
-                key={field}
-                style={styles.input}
-                value={newClient[field]}
-                onChangeText={(t) => setNewClient((c) => (c ? { ...c, [field]: t } : c))}
-                placeholder={{ name: 'Název odběratele', ico: 'IČO', dic: 'DIČ', address: 'Adresa' }[field]}
-                placeholderTextColor={colors.textMuted}
-                keyboardType={field === 'ico' ? 'number-pad' : 'default'}
-                inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
-              />
-            ))}
-          </View>
+          <ClientFields value={newClient} onChange={(patch) => setNewClient((c) => (c ? { ...c, ...patch } : c))} inputBackground={colors.card} />
         )}
 
         <Text style={styles.label}>MÍSTA ZAKÁZKY</Text>
@@ -281,7 +269,6 @@ const styles = StyleSheet.create({
   hint: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12) },
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, paddingHorizontal: 12, minHeight: 48, color: colors.text, fontFamily: fonts.body, fontSize: fs(16), backgroundColor: colors.card },
   multiline: { minHeight: 72, textAlignVertical: 'top', paddingTop: 10 },
-  box: { gap: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { minHeight: MIN_TOUCH, paddingHorizontal: 12, borderRadius: radii.card, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, justifyContent: 'center' },
   chipOn: { backgroundColor: colors.accent, borderColor: colors.accent },

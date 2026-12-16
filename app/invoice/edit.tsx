@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
+import ClientFields from '@/components/ClientFields';
 import DatePickerSheet from '@/components/DatePickerSheet';
 import InvoiceReminderModal from '@/components/InvoiceReminderModal';
 import InvoiceItemsEditor, { itemToRow, rowToItem, type ItemRow } from '@/components/InvoiceItemsEditor';
@@ -564,19 +565,7 @@ export default function InvoiceEditScreen() {
           ) : null}
           {editable && newClient && (
             <View style={styles.newClient}>
-              {(['name', 'address', 'ico', 'dic'] as const).map((field) => (
-                <TextInput
-                  key={field}
-                  style={styles.clientInput}
-                  value={newClient[field]}
-                  onChangeText={(t) => setNewClient((c) => (c ? { ...c, [field]: t } : c))}
-                  placeholder={{ name: 'Jméno / firma', address: 'Adresa', ico: 'IČO', dic: 'DIČ (nepovinné)' }[field]}
-                  placeholderTextColor={colors.textMuted}
-                  keyboardType={field === 'ico' ? 'number-pad' : 'default'}
-                  multiline={field === 'address'}
-                  inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
-                />
-              ))}
+              <ClientFields value={newClient} onChange={(patch) => setNewClient((c) => (c ? { ...c, ...patch } : c))} />
               <Text style={styles.hintInline}>Uloží se do seznamu odběratelů s fakturou.</Text>
             </View>
           )}
@@ -888,7 +877,6 @@ const styles = StyleSheet.create({
   chipText: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(14) },
   chipTextOn: { color: colors.onAccent },
   newClient: { paddingHorizontal: 14, paddingBottom: 12, gap: 8 },
-  clientInput: { backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, color: colors.text, fontFamily: fonts.body, fontSize: fs(15), minHeight: MIN_TOUCH, paddingHorizontal: 10 },
   hintInline: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12) },
   link: { color: colors.accent, fontFamily: fonts.bodySemiBold, fontSize: fs(13), paddingVertical: 4 },
   party: { color: colors.text, fontFamily: fonts.body, fontSize: fs(14), paddingHorizontal: 14, paddingBottom: 12 },

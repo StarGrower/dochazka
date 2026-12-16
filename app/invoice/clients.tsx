@@ -1,6 +1,6 @@
 // Odběratelé (fakturace) - seznam ze stejné tabulky jako zakázky (etapa 5),
 // takže odběratelé zakázek tu jsou hned. Jméno/firma, adresa, IČO, DIČ
-// (nepovinné), poznámka; přidat, upravit, smazat (měkce - vystavené
+// (nepovinné; jde doplnit z ARES), poznámka; přidat, upravit, smazat (měkce - vystavené
 // faktury mají údaje odběratele ve snímku).
 
 import { useCallback, useState } from 'react';
@@ -8,6 +8,7 @@ import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { useFocusEffect } from 'expo-router';
 
 import BottomSheetModal from '@/components/BottomSheetModal';
+import ClientFields from '@/components/ClientFields';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import ScreenHeader from '@/components/ScreenHeader';
@@ -18,14 +19,6 @@ import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 type Draft = Omit<Client, 'id'> & { id: number | null };
 
 const EMPTY: Draft = { id: null, name: '', address: '', ico: '', dic: '', note: '' };
-
-const FIELDS: { key: keyof Omit<Client, 'id'>; placeholder: string; multiline?: boolean; numeric?: boolean }[] = [
-  { key: 'name', placeholder: 'Jméno / firma' },
-  { key: 'address', placeholder: 'Adresa (ulice, PSČ obec)', multiline: true },
-  { key: 'ico', placeholder: 'IČO', numeric: true },
-  { key: 'dic', placeholder: 'DIČ (nepovinné)' },
-  { key: 'note', placeholder: 'Poznámka (nepovinné)' },
-];
 
 export default function ClientsScreen() {
   const [clients, setClients] = useState<Client[]>([]);
@@ -110,20 +103,19 @@ export default function ClientsScreen() {
         }
       >
         <Text style={styles.modalTitle}>{draft?.id ? 'UPRAVIT ODBĚRATELE' : 'NOVÝ ODBĚRATEL'}</Text>
-        {draft &&
-          FIELDS.map((f) => (
+        {draft && (
+          <>
+            <ClientFields value={draft} onChange={(patch) => setDraft((d) => (d ? { ...d, ...patch } : d))} />
             <TextInput
-              key={f.key}
-              style={[styles.input, f.multiline && styles.inputMultiline]}
-              value={draft[f.key]}
-              onChangeText={(t) => setDraft((d) => (d ? { ...d, [f.key]: t } : d))}
-              placeholder={f.placeholder}
+              style={styles.input}
+              value={draft.note}
+              onChangeText={(t) => setDraft((d) => (d ? { ...d, note: t } : d))}
+              placeholder="Poznámka (nepovinné)"
               placeholderTextColor={colors.textMuted}
-              keyboardType={f.numeric ? 'number-pad' : 'default'}
-              multiline={f.multiline}
               inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
             />
-          ))}
+          </>
+        )}
       </BottomSheetModal>
     </SafeScreen>
   );
@@ -141,9 +133,8 @@ const styles = StyleSheet.create({
   sub: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(13), marginTop: 2 },
   add: { minHeight: MIN_TOUCH, borderRadius: radii.card, borderWidth: 1, borderColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   addText: { color: colors.accent, fontFamily: fonts.bodySemiBold, fontSize: fs(15) },
-  modalTitle: { color: colors.text, fontFamily: fonts.headingBold, fontSize: fs(16), letterSpacing: 1, marginBottom: 4 },
+  modalTitle: { color: colors.text, fontFamily: fonts.headingBold, fontSize: fs(16), letterSpacing: 1, marginBottom: 12 },
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, paddingHorizontal: 12, minHeight: 48, color: colors.text, fontFamily: fonts.body, fontSize: fs(16), backgroundColor: colors.background, marginTop: 8 },
-  inputMultiline: { minHeight: 72, paddingTop: 12, textAlignVertical: 'top' },
   footerRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   footerCta: { flex: 1, height: 52, borderRadius: radii.card, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   footerCancel: { height: 52, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
