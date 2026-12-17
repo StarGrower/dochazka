@@ -27,6 +27,7 @@ interface Props {
   onAssign(): void;
   onDay(date: string): void;
   onInvoice(): void;
+  onReport(): void;
   onError(e: unknown): void;
 }
 
@@ -37,7 +38,7 @@ const Line = ({ name, detail, value, strong = false, color }: { name: string; de
   </tr>
 );
 
-export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onInvoice, onError }: Props) {
+export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onInvoice, onReport, onError }: Props) {
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [worker, setWorker] = useState<number | null>(null);
@@ -96,6 +97,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           <button className="btn" onClick={() => setEditingWork('new')}>+ Přidat práci</button>
           <button className="btn" onClick={onAssign}>Přidat nepřiřazenou práci</button>
           <button className="btn" onClick={() => setExporting(true)}>PDF, Excel, tisk</button>
+          <button className="btn" title="Výkaz po dnech, jde přidat i další zakázky" onClick={onReport}>Výkaz po dnech</button>
           <button className="btn" onClick={() => setEditing(true)}>Upravit zakázku</button>
         </div>
       </header>

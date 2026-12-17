@@ -179,7 +179,7 @@ export async function setTripOrder(tripId: number, orderId: number | null): Prom
 
 // Kam by položka spadla automaticky (štítek "Automaticky podle místa → X").
 export function autoOrderFor(orders: Order[], placeId: number | null, date: string): Order | null {
-  const id = orderFor(orders.filter((o) => o.placeIds.length > 0), placeId, date);
+  const id = orderForPlace(orders.filter((o) => o.placeIds.length > 0), placeId, date);
   return orders.find((o) => o.id === id) ?? null;
 }
 
@@ -262,7 +262,7 @@ export async function assignToOrder(orderId: number, ids: { recordIds: number[];
 // --- automatické přiřazení ---
 
 // Zakázka, které místo patří a do jejíhož období den spadá (nejnovější).
-function orderFor(orders: Order[], placeId: number | null, date: string): number | null {
+export function orderForPlace(orders: Order[], placeId: number | null, date: string): number | null {
   if (placeId === null) return null;
   const match = orders.find(
     (o) => o.placeIds.includes(placeId) && (!o.dateFrom || o.dateFrom <= date) && (!o.dateTo || o.dateTo >= date)
@@ -300,7 +300,7 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
   const dayOrder = new Map<string, Set<number>>();
   for (const v of visits) {
     const date = toIsoDate(new Date(v.start_at));
-    const o = orderFor(withPlaces, v.place_id, date);
+    const o = orderForPlace(withPlaces, v.place_id, date);
     if (o === null) continue;
     const set = dayOrder.get(date) ?? new Set<number>();
     set.add(o);
@@ -315,7 +315,7 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
     if (r.invoice_batch_id !== null) records.set(r.id, r.order_id !== null && r.order_id > 0 ? r.order_id : null);
     else if (r.order_manual === 1) records.set(r.id, stored(r.order_id));
     else {
-      let o = orderFor(withPlaces, r.place_id, r.date);
+      let o = orderForPlace(withPlaces, r.place_id, r.date);
       if (o === null && r.place_id === null && r.worker_id === ME_ID && r.no_location === 0) {
         const set = dayOrder.get(r.date);
         o = set && set.size === 1 ? [...set][0] : null;
@@ -346,7 +346,7 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
     const invoiced = t.invoice_batch_id !== null;
     const order = invoiced
       ? t.order_id !== null && t.order_id > 0 ? t.order_id : null
-      : t.order_manual === 1 ? stored(t.order_id) : (orderFor(withPlaces, t.to_place_id, date) ?? orderFor(withPlaces, t.from_place_id, date));
+      : t.order_manual === 1 ? stored(t.order_id) : (orderForPlace(withPlaces, t.to_place_id, date) ?? orderForPlace(withPlaces, t.from_place_id, date));
     const who = `${date}|${t.driver_id ?? ME_ID}`;
     const toWork = [t.to_place_id, t.from_place_id].some((p) => p !== null && workPlaceIds.has(p) && (workedAt.has(`${who}|${p}`) || workedAt.has(`${who}|*`)));
     const auto = order === null && !toWork && !(t.work_record_id !== null && recordIds.has(t.work_record_id));

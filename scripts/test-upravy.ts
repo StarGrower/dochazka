@@ -6,11 +6,14 @@
 import assert from 'node:assert/strict';
 import * as fs from 'fs';
 
+import { strFromU8, unzipSync } from 'fflate';
+
 import { setDatabaseDriver, type Database } from '../packages/core/database';
 import * as db from '../packages/core/db';
 import * as invoices from '../packages/core/invoices';
 import { deleteOrderWork, listOrderWork, saveOrderWork, type OrderWorkDraft } from '../packages/core/orderWork';
 import * as orders from '../packages/core/orders';
+import { collectOrdersReport, filterOrders, orderFilterChoices, ordersFileNames, ordersReportHtml, ordersReportXlsx, sheetNames, splitOrders, toggleAll, withOptions } from '../packages/core/ordersReport';
 import { collectReport } from '../packages/core/report';
 import { buildPackage, collectRecords, type ExportOptions } from '../packages/core/transferData';
 import { packToZip, unpackZip, type TransferPackage } from '../packages/core/transferFormat';
@@ -192,6 +195,67 @@ async function main() {
       assert.equal((await getTripsForDay('2026-11-10'))[0].privacy, 'auto');
     }],
   ];
+
+  tests.push(
+    ['výkaz zakázek: dny a částky jako v detailu, souhrn, soukromé jízdy, pevná cena', async () => {
+      await on('telefon');
+      const o = { withPrices: true, withMap: false, detailed: true, withNotes: true, signatureSvgPath: null };
+      const orderF = await orders.saveOrder(null, { ...base, name: 'Pevná', priceMode: 'fixed', fixedPriceKc: 50000, placeIds: [] });
+      await saveOrderWork(orderF, null, draft({ date: '2026-11-12', hours: 2, note: 'Základy' }));
+      const ids = [orderA, orderB, orderF];
+      const r = await collectOrdersReport(ids, o);
+      assert.deepEqual(r.parts.map((p) => p.order.id), ids);
+      for (const p of r.parts) {
+        const d = (await orders.getOrderDetail(p.order.id))!;
+        assert.equal(Math.round(p.amountKc), Math.round(d.stats.billableKc));
+        assert.equal(Math.round(p.data.totals.amountKc), Math.round(d.stats.ratesTotalKc));
+        assert.equal(p.data.totals.hour, d.stats.hours);
+        assert.deepEqual([p.from, p.to], [d.firstDate, d.lastDate]);
+        assert.deepEqual(p.data.days.map((x) => x.date), d.stats.days.map((x) => x.date).sort());
+        for (const x of p.data.days) assert.equal(Math.round(x.amountKc), Math.round(d.stats.days.find((y) => y.date === x.date)!.amountKc));
+      }
+      assert.deepEqual([r.parts[2].fixed, r.parts[2].amountKc, r.parts[2].data.days[0].note], [true, 50000, 'Základy']);
+
+      const settings = await db.getSettings();
+      const html = await ordersReportHtml(r, settings);
+      assert.equal((html.match(/page-break-before:always/g) ?? []).length, 2);
+      assert.ok(html.indexOf('>Zakázka A<') < html.indexOf('>Zakázka B<') && html.includes('Souhrn zakázek'));
+      assert.ok(!(await ordersReportHtml(withOptions(r, { withPrices: false }), settings)).includes('Kč'));
+      const single = splitOrders(r);
+      assert.equal(single.length, 3);
+      assert.ok(!(await ordersReportHtml(single[1], settings)).includes('Souhrn zakázek'));
+
+      // ručně soukromá jízda zakázky: vynechaná, nebo vidět bez ceny
+      const t = (await getTripsForDay('2026-11-10')).find((x) => x.toPlaceId === siteA)!;
+      const km = (await collectOrdersReport([orderA], o)).parts[0].data.totals;
+      await db.updateTripUserFields(t.id, { kmOverride: null, privacy: 'private', vehicleCategoryId: null });
+      const hidden = await collectOrdersReport([orderA], o);
+      assert.deepEqual([hidden.omitted, hidden.parts[0].data.totals.tripKm], [{ count: 1, km: 10 }, km.tripKm - 10]);
+      const shown = await collectOrdersReport([orderA], { ...o, hidePrivateTrips: false });
+      assert.deepEqual([shown.omitted.count, shown.parts[0].data.totals.tripKm], [0, km.tripKm]);
+      assert.equal(Math.round(shown.parts[0].data.totals.amountKc), Math.round(km.amountKc - 200));
+      await db.updateTripUserFields(t.id, { kmOverride: null, privacy: 'auto', vehicleCategoryId: null });
+    }],
+    ['výkaz zakázek: Excel má list pro každou a Souhrn, názvy souborů a výběr', async () => {
+      const r = await collectOrdersReport([orderA, orderB], { withPrices: true, withMap: false, detailed: false, signatureSvgPath: null });
+      const x = unzipSync(ordersReportXlsx(r));
+      const names = [...strFromU8(x['xl/workbook.xml']).matchAll(/sheet name="([^"]*)"/g)].map((m) => m[1]);
+      assert.deepEqual(names, ['Zakázka A', 'Zakázka B', 'Souhrn']);
+      // součet řádků listu = částka v řádku Celkem
+      const rows = [...strFromU8(x['xl/worksheets/sheet1.xml']).matchAll(/<row[^>]*>(.*?)<\/row>/g)].map((m) => Number(/<c r="L\d+"[^>]*><v>([^<]*)/.exec(m[1])?.[1] ?? 0));
+      assert.ok(Math.abs(rows.slice(0, -1).reduce((a, b) => a + b, 0) - rows[rows.length - 1]) < 0.05 && rows[rows.length - 1] > 0);
+      const long = 'Rekonstrukce: dům / garáž a příjezdová cesta';
+      const safe = sheetNames([long, long, 'Souhrn', "'"]);
+      assert.ok(safe.every((n) => n.length <= 31 && !/[:\\/?*[\]]/.test(n)) && new Set(safe).size === 4 && !safe.includes('Souhrn'));
+      const same = { ...r, parts: [r.parts[0], r.parts[0]] };
+      assert.deepEqual(ordersFileNames(splitOrders(same)), ['Zakazka-Zakazka-A', 'Zakazka-Zakazka-A-2']);
+      const list = await orders.listOrders();
+      assert.deepEqual(filterOrders(list, { clientId: null, status: 'paid' }), []);
+      assert.deepEqual(orderFilterChoices(list), { clients: [], statuses: ['running'] });
+      assert.deepEqual(toggleAll([99, orderA], list.slice(0, 1), true), [99, orderA, list[0].id]);
+      assert.deepEqual(toggleAll([99, orderA], list, false), [99]);
+    }]
+  );
 
   let failed = 0;
   for (const [name, fn] of tests) {

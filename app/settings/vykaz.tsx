@@ -1,4 +1,4 @@
-// Nastavení -> Výkaz pro šéfa (etapa 4.4): období, místa, volby (ceny,
+// Nastavení -> Výkaz pro šéfa (etapa 4.4): období nebo zakázky, místa, volby (ceny,
 // mapa tras, podrobně), podpis prstem; PDF / Excel (XLSX) / CSV přes
 // systémové Sdílet (e-mail, WhatsApp, Soubory, AirDrop). Soukromá místa
 // se nikdy nevypíšou, soukromé jízdy jen na přání (lib/report.ts).
@@ -6,23 +6,27 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { File, Paths } from 'expo-file-system';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 
 import DayOrderRow from '@/components/DayOrderRow';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
+import OrdersPicker from '@/components/OrdersPicker';
 import PdfPreview from '@/components/PdfPreview';
 import ScreenHeader from '@/components/ScreenHeader';
+import SegmentedControl from '@/components/SegmentedControl';
 import SignaturePad from '@/components/SignaturePad';
 import ToggleRow from '@/components/ToggleRow';
 import { getSettings, listPlaces, updateSettings } from '@/lib/db';
 import { toIsoDate } from '@/lib/format';
 import { collectReport, reportCsv, reportHtml, reportXlsx, type ReportData, type ReportOptions } from '@/lib/report';
-import { sharePdfFromHtml } from '@/lib/shareFile';
+import { collectOrdersReport, ordersFileNames, ordersReportHtml, ordersReportXlsx, splitOrders, withOptions, type OrdersReport, type OrdersReportOptions } from '@/lib/ordersReport';
+import { A4_REPORT } from '@/lib/pdfPage';
+import { cacheFile, pdfFileFromHtml, shareFiles, sharePdfFromHtml } from '@/lib/shareFile';
 import { omittedText } from '@/lib/tripKind';
-import { listPeople } from '@/lib/orders';
-import type { AppSettings, DayOrder, Person, Place } from '@/lib/types';
+import { listOrders, listPeople } from '@/lib/orders';
+import type { AppSettings, DayOrder, Order, Person, Place } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type PeriodKey = 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'custom';
@@ -60,7 +64,16 @@ function parseCzDate(text: string): string | null {
 
 const czDate = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}`;
 
+// Náhled výkazu za období, nebo podle zakázek.
+type Preview = { html: string } & ({ data: ReportData; orders?: undefined } | { orders: OrdersReport; data?: undefined });
+
 export default function VykazScreen() {
+  // Z detailu zakázky se otevře rovnou s ní vybranou.
+  const { orderId } = useLocalSearchParams<{ orderId?: string }>();
+  const [mode, setMode] = useState<'period' | 'orders'>(orderId ? 'orders' : 'period');
+  const [orderList, setOrderList] = useState<Order[]>([]);
+  const [orderIds, setOrderIds] = useState<number[]>(orderId ? [Number(orderId)] : []);
+  const [separate, setSeparate] = useState(false); // soubor pro každou zakázku
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [period, setPeriod] = useState<PeriodKey>('lastMonth');
@@ -79,13 +92,14 @@ export default function VykazScreen() {
   const [signature, setSignature] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Náhled PDF - ceny a poznámky jdou změnit i v něm (PDF se přegeneruje).
-  const [preview, setPreview] = useState<{ data: ReportData; html: string } | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
 
   const load = useCallback(async () => {
     setSettings(await getSettings());
     setPlaces((await listPlaces()).filter((p) => !p.isPrivate && !p.isHome));
     setPeople(await listPeople());
+    setOrderList(await listOrders());
   }, []);
 
   // useCallback je NUTNÝ - bez něj se `load` spustí po každém
@@ -109,6 +123,42 @@ export default function VykazScreen() {
       const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
       return next.length === 0 ? null : next;
     });
+
+  const ordersOptions = (format: 'pdf' | 'xlsx'): OrdersReportOptions => ({
+    withPrices,
+    withMap: withMap && format === 'pdf',
+    detailed,
+    withNotes,
+    hidePrivateTrips,
+    dayOrder: settings?.reportDayOrder,
+    signatureSvgPath: signing ? signature : null,
+  });
+  // Zakázky jdou za sebou tak, jak jsou v seznamu.
+  const chosenIds = orderList.filter((o) => orderIds.includes(o.id)).map((o) => o.id);
+  const files = (r: OrdersReport) => (separate && r.parts.length > 1 ? splitOrders(r) : [r]);
+
+  const exportOrders = async (format: 'pdf' | 'xlsx') => {
+    if (!settings) return;
+    if (chosenIds.length === 0) {
+      Alert.alert('Vyber zakázku', 'Zaškrtni aspoň jednu zakázku.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const report = await collectOrdersReport(chosenIds, ordersOptions(format));
+      if (format === 'pdf') {
+        setPreview({ orders: report, html: await ordersReportHtml(report, settings) });
+        return;
+      }
+      const list = files(report);
+      const names = ordersFileNames(list);
+      await shareFiles(list.map((r, i) => cacheFile(ordersReportXlsx(r), `${names[i]}.xlsx`)));
+    } catch (err) {
+      Alert.alert('Výkaz se nepovedl', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const exportAs = async (format: 'pdf' | 'xlsx' | 'csv') => {
     const r = range();
@@ -170,6 +220,12 @@ export default function VykazScreen() {
     if (!preview || !settings) return;
     setPreviewBusy(true);
     try {
+      if (preview.orders) {
+        const now = preview.orders;
+        const orders = change.hidePrivateTrips !== undefined ? await collectOrdersReport(now.parts.map((p) => p.order.id), { ...now.options, ...change }) : withOptions(now, change);
+        setPreview({ orders, html: await ordersReportHtml(orders, settings) });
+        return;
+      }
       const options = { ...preview.data.options, ...change };
       // Jiné jízdy = jiná data, ostatní volby mění jen vzhled.
       const data = change.hidePrivateTrips !== undefined ? await collectReport(options) : { ...preview.data, options };
@@ -179,20 +235,53 @@ export default function VykazScreen() {
     }
   };
 
-  const sharePreview = async (p: { data: ReportData; html: string }) => {
+  const sharePreview = async (p: Preview) => {
+    if (!settings) return;
+    setBusy(true);
     try {
+      if (p.orders) {
+        const list = files(p.orders);
+        const names = ordersFileNames(list);
+        const pdfs: File[] = [];
+        for (const [i, r] of list.entries()) pdfs.push(await pdfFileFromHtml(await ordersReportHtml(r, settings), `${names[i]}.pdf`, A4_REPORT));
+        await shareFiles(pdfs);
+        return;
+      }
       await sharePdfFromHtml(p.html, `Vykaz-${p.data.options.from}-az-${p.data.options.to}`, 'Odeslat výkaz');
     } catch (err) {
       Alert.alert('Výkaz se nepovedl', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
   const r = range();
+  const shown = preview ? (preview.orders ?? preview.data) : null;
 
   return (
     <SafeScreen style={styles.container}>
       <ScreenHeader title="VÝKAZ PRO ŠÉFA" />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" scrollEnabled={!signing || !!signature}>
+        <SegmentedControl label="Výkaz podle" options={[{ label: 'Období', value: 'period' }, { label: 'Zakázky', value: 'orders' }]} value={mode} onChange={setMode} />
+        {mode === 'orders' && (
+          <>
+            <Text style={styles.sectionHeader}>ZAKÁZKY</Text>
+            <OrdersPicker orders={orderList} selected={chosenIds} onChange={setOrderIds} />
+            {chosenIds.length > 1 && (
+              <View style={styles.output}>
+                <SegmentedControl
+                  label="Výstup"
+                  options={[{ label: 'Jeden soubor', value: 'one' }, { label: 'Soubor pro každou', value: 'each' }]}
+                  value={separate ? 'each' : 'one'}
+                  onChange={(v) => setSeparate(v === 'each')}
+                />
+                <Text style={styles.hint}>{separate ? 'Sdílí se všechny soubory najednou.' : 'Každá zakázka začíná na nové stránce, na konci je souhrn.'}</Text>
+              </View>
+            )}
+          </>
+        )}
+        {mode === 'period' && (
+          <>
         <Text style={styles.sectionHeader}>OBDOBÍ</Text>
         <View style={styles.chips}>
           {PERIODS.map((p) => (
@@ -244,6 +333,8 @@ export default function VykazScreen() {
             </View>
           </>
         )}
+          </>
+        )}
 
         <Text style={styles.sectionHeader}>VOLBY</Text>
         <ToggleRow label="S cenami" description="Sazby, příplatky a částky" value={withPrices} onValueChange={setWithPrices} />
@@ -260,16 +351,18 @@ export default function VykazScreen() {
           <ActivityIndicator color={colors.accent} style={styles.busy} />
         ) : (
           <>
-            <TouchableOpacity style={styles.primary} onPress={() => exportAs('pdf')}>
+            <TouchableOpacity style={styles.primary} onPress={() => (mode === 'orders' ? exportOrders('pdf') : exportAs('pdf'))}>
               <Text style={styles.primaryText}>PDF VÝKAZ</Text>
             </TouchableOpacity>
             <View style={styles.row}>
-              <TouchableOpacity style={styles.secondary} onPress={() => exportAs('xlsx')}>
+              <TouchableOpacity style={styles.secondary} onPress={() => (mode === 'orders' ? exportOrders('xlsx') : exportAs('xlsx'))}>
                 <Text style={styles.secondaryText}>Excel (XLSX)</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.secondary} onPress={() => exportAs('csv')}>
-                <Text style={styles.secondaryText}>CSV</Text>
-              </TouchableOpacity>
+              {mode === 'period' && (
+                <TouchableOpacity style={styles.secondary} onPress={() => exportAs('csv')}>
+                  <Text style={styles.secondaryText}>CSV</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </>
         )}
@@ -277,16 +370,16 @@ export default function VykazScreen() {
 
       <PdfPreview
         html={preview?.html ?? null}
-        title="VÝKAZ PRO ŠÉFA"
+        title={preview?.orders ? 'VÝKAZ ZAKÁZEK' : 'VÝKAZ PRO ŠÉFA'}
         busy={previewBusy}
-        note={preview ? omittedText(preview.data.omitted) : null}
-        dayOrder={preview ? { value: preview.data.options.dayOrder ?? 'asc', onChange: (v) => changePreview({ dayOrder: v }) } : undefined}
+        note={shown ? omittedText(shown.omitted) : null}
+        dayOrder={shown ? { value: shown.options.dayOrder ?? 'asc', onChange: (v) => changePreview({ dayOrder: v }) } : undefined}
         options={
-          preview
+          shown
             ? [
-                { label: 'S cenami', value: preview.data.options.withPrices, onChange: (v) => changePreview({ withPrices: v }) },
-                { label: 'Zahrnout poznámky ke dnům', value: !!preview.data.options.withNotes, onChange: (v) => changePreview({ withNotes: v }) },
-                { label: 'Bez soukromých jízd', value: preview.data.options.hidePrivateTrips !== false, onChange: (v) => changePreview({ hidePrivateTrips: v }) },
+                { label: 'S cenami', value: shown.options.withPrices, onChange: (v) => changePreview({ withPrices: v }) },
+                { label: 'Zahrnout poznámky ke dnům', value: !!shown.options.withNotes, onChange: (v) => changePreview({ withNotes: v }) },
+                { label: 'Bez soukromých jízd', value: shown.options.hidePrivateTrips !== false, onChange: (v) => changePreview({ hidePrivateTrips: v }) },
               ]
             : []
         }
@@ -309,6 +402,7 @@ const styles = StyleSheet.create({
   dates: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   dateInput: { flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, paddingHorizontal: 12, minHeight: MIN_TOUCH, color: colors.text, fontFamily: fonts.body, fontSize: fs(16), backgroundColor: colors.card, textAlign: 'center' },
   dash: { color: colors.textMuted, fontSize: fs(18) },
+  output: { marginTop: 12 },
   hint: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12), marginTop: 8, marginBottom: 4 },
   primary: { height: 54, borderRadius: radii.card, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', marginTop: 16 },
   primaryText: { color: colors.onAccent, fontFamily: fonts.headingBold, fontSize: fs(18), letterSpacing: 1 },

@@ -529,6 +529,16 @@ export default function OrderDetailScreen() {
             </TouchableOpacity>
           </View>
         ))}
+        {/* Stejný výkaz po dnech jako za období, jde přidat i další zakázky. */}
+        <TouchableOpacity
+          style={[styles.assignBtn, styles.shareDays]}
+          onPress={() => {
+            setExportOpen(false);
+            setTimeout(() => router.push(`/settings/vykaz?orderId=${order.id}`), SHEET_CLOSE_MS);
+          }}
+        >
+          <Text style={styles.assignText}>Výkaz po dnech (i s dalšími zakázkami)</Text>
+        </TouchableOpacity>
       </BottomSheetModal>
       <OrderWorkSheet orderId={order.id} target={workTarget} categories={categories} people={people} settings={settings} onClose={() => setWorkTarget(null)} onSaved={load} />
       <PdfPreview
@@ -604,6 +614,7 @@ const styles = StyleSheet.create({
   chipTextOn: { color: colors.onAccent },
   exportToggle: { marginTop: 12, marginBottom: -8 },
   noteIcon: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(13) },
+  shareDays: { marginTop: 16 },
   exportRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
   exportLabel: { flex: 1, color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(15) },
   exportBtn: { minWidth: 72, minHeight: MIN_TOUCH, borderRadius: radii.card, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },

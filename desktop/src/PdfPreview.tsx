@@ -16,6 +16,7 @@ interface Props {
   page: PdfPage;
   fileName: string;
   pdf?: () => Promise<Uint8Array>; // už uložené PDF (vystavená faktura)
+  save?: () => Promise<string | null>; // jiné uložení než jeden soubor (složka, ZIP)
   children?: ReactNode; // volby
   actions?: ReactNode;
   onClose(): void;
@@ -38,7 +39,7 @@ async function printPaper(html: string, page: PdfPage): Promise<void> {
   w.print();
 }
 
-export default function PdfPreview({ title, html, screenHtml = html, page, fileName, pdf, children, actions, onClose }: Props) {
+export default function PdfPreview({ title, html, screenHtml = html, page, fileName, pdf, save: saveOther, children, actions, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +51,7 @@ export default function PdfPreview({ title, html, screenHtml = html, page, fileN
     setBusy(false);
   };
   const save = async () => {
-    const path = await saveAs(fileName, pdf ?? (() => pdfBytes(html, page)));
+    const path = saveOther ? await saveOther() : await saveAs(fileName, pdf ?? (() => pdfBytes(html, page)));
     if (path) setSaved(path);
   };
 

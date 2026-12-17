@@ -1694,3 +1694,6 @@ pak navážu etapou 2 (uložená místa).
 - **Soukromé jízdy** (`packages/core/tripKind.ts`, v16): ruční volba je u jízdy (`is_private` = soukromá, `is_business` = služební, obojí 0 = automaticky), zbytek dopočítá `effectiveOrders`. Automaticky služební je jízda se zakázkou, s km v Práci a strojích, nebo na pracovní místo (z něj), kde má řidič ten den zápis práce. Jinak je soukromá. Jízdy pro zobrazení vždy brát z `tripKind.ts`, ne `raw…` funkcemi z `db.ts`.
 - Ručně soukromá jízda do zakázky nepatří, ani když má zakázku vybranou ručně (dokud není vyfakturovaná).
 - Přejezd přes půlnoc je ve výkazu jen jednou, u dne, kdy začal.
+- **Výkaz podle zakázek** (`packages/core/ordersReport.ts`): dny skládá stejná `collectDays` jako výkaz za období, jen s jiným výběrem (`DayPick` v `report.ts`). Částka dne obsahuje i účtované km, takže sedí s detailem zakázky; u pevné ceny je částka zakázky pevná a rozpis jen podle ceníku. Náklady ani výsledek v něm nejsou.
+- Soukromá jízda, kterou zakázka vyfakturovala dřív, než byla označená, v ní zůstává (částka by jinak neseděla s fakturou).
+- Názvy listů v Excelu: `sheetNames` (nejvýš 31 znaků, bez nepovolených znaků, bez opakování).

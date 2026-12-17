@@ -8,7 +8,7 @@
 
 import { strToU8, zipSync } from 'fflate';
 
-import { getDayNote, getDayRecords, getVisitsForDay, listPlaces, listRoutePointsForTrips } from './db';
+import { getDayNote, getDayRecords, getVisitsForDay, listPlaces, listRoutePointsForTrips, type TripWithState } from './db';
 import { compareStart, sortDays } from './dayOrder';
 import { buildDayTimeline, type TimelineStay } from './dayTimeline';
 import { formatDayLabel, formatKc, formatNumberCs, formatQuantity, toIsoDate } from './format';
@@ -16,7 +16,8 @@ import { distanceMeters } from './geo';
 import { holidayName, isWeekend } from './holidays';
 import { formatDurationHM } from './stayProposal';
 import { tripKm } from './tripPlan';
-import { effectiveOrders, listPeople } from './orders';
+import { dayNoteText } from './orderStats';
+import { effectiveOrders, listPeople, type EffectiveOrders } from './orders';
 import { getTripsForDay, type OmittedTrips } from './tripKind';
 import { ME_ID, type AppSettings, type DayOrder, type DayWorkRecordWithCategory, type Place, type VisitWithPlace } from './types';
 import { recordAmountKc } from './workCalc';
@@ -65,14 +66,15 @@ export interface ReportDay {
   trips: ReportTrip[];
   note: string;
   km: number;
-  amountKc: number;
+  tripAmountKc: number; // účtované km (jen výkaz zakázek, jinak 0)
+  amountKc: number; // práce + účtované km
 }
 
 export interface ReportData {
   options: ReportOptions;
   days: ReportDay[];
   omitted: OmittedTrips; // vynechané soukromé jízdy (do náhledu, ne do výkazu)
-  totals: { hour: number; day: number; recordKm: number; tripKm: number; amountKc: number };
+  totals: { hour: number; day: number; recordKm: number; tripKm: number; tripAmountKc: number; amountKc: number };
   // Rozpis po strojích/pracích: název -> { jednotka -> množství, Kč }
   byCategory: { name: string; quantities: string; amountKc: number }[];
   workerNames: Map<number, string>;
@@ -97,49 +99,48 @@ function trimPrivate(points: [number, number][], privatePlaces: Place[]): [numbe
   return points.filter(([lat, lon]) => privatePlaces.every((p) => distanceMeters(lat, lon, p.latitude, p.longitude) > p.radiusM + 300));
 }
 
-export async function collectReport(options: ReportOptions): Promise<ReportData> {
-  const places = await listPlaces(true);
-  const placeById = new Map(places.map((p) => [p.id, p]));
-  const privatePlaces = places.filter((p) => p.isPrivate || p.isHome);
-  const inFilter = (placeId: number | null) => options.placeIds === null || (placeId !== null && options.placeIds.includes(placeId));
-  const workerId = options.workerId ?? null;
-  const people = await listPeople(true);
-  const workerNames = new Map(people.map((p) => [p.id, p.name]));
+// Co do výkazu patří: za období místa a pracovník, u zakázek zakázka.
+export interface DayPick {
+  stay(placeId: number | null, date: string): boolean;
+  record(r: DayWorkRecordWithCategory, hasStay: boolean): boolean;
+  trip(t: TripWithState): boolean;
+  isPrivate?(t: TripWithState): boolean; // výchozí: platný stav jízdy
+  tripAmountKc?(t: TripWithState): number; // za kolik se jízda účtuje
+  recordNotes?: boolean; // k poznámce dne i poznámky zápisů
+}
+
+export async function collectDays(
+  dates: string[],
+  pick: DayPick,
+  ctx: { eff: EffectiveOrders; places: Place[]; hidePrivate: boolean; omitted: OmittedTrips } // omitted se doplňuje
+): Promise<ReportDay[]> {
+  const placeById = new Map(ctx.places.map((p) => [p.id, p]));
+  const privatePlaces = ctx.places.filter((p) => p.isPrivate || p.isHome);
   const nameOf = (placeId: number | null) => {
     if (placeId === null) return 'neznámé místo';
     const p = placeById.get(placeId);
     return !p || p.isPrivate || p.isHome ? 'soukromé místo' : p.name;
   };
+  const isPrivate = (t: TripWithState) => pick.isPrivate?.(t) ?? t.isPrivate;
 
-  const eff = await effectiveOrders();
-  const hidePrivate = options.hidePrivateTrips ?? true;
-  const omitted: OmittedTrips = { count: 0, km: 0 };
   const days: ReportDay[] = [];
-  for (const date of datesBetween(options.from, options.to)) {
-    const [allRecords, visits, trips, note] = await Promise.all([getDayRecords(date), getVisitsForDay(date), getTripsForDay(date, eff), getDayNote(date)]);
+  for (const date of dates) {
+    const [allRecords, visits, trips, note] = await Promise.all([getDayRecords(date), getVisitsForDay(date), getTripsForDay(date, ctx.eff), getDayNote(date)]);
     const timeline = buildDayTimeline(visits, date, Date.now());
-    const workStays =
-      workerId !== null && workerId !== ME_ID
-        ? []
-        : timeline.filter((i): i is TimelineStay<VisitWithPlace> => i.kind === 'stay' && !i.visit.placeIsPrivate && inFilter(i.visit.placeId));
-    // S filtrem míst: zápisy u vybraných míst + zápisy bez místa ve dnech s pobytem na vybraném místě.
-    const records = allRecords
-      .filter((r) => workerId === null || r.workerId === workerId)
-      .filter((r) => options.placeIds === null || (r.placeId !== null ? inFilter(r.placeId) : workStays.length > 0))
-      .sort((a, b) => compareStart(a.timeFrom, b.timeFrom));
+    const workStays = timeline.filter((i): i is TimelineStay<VisitWithPlace> => i.kind === 'stay' && !i.visit.placeIsPrivate && pick.stay(i.visit.placeId, date));
+    const records = allRecords.filter((r) => pick.record(r, workStays.length > 0)).sort((a, b) => compareStart(a.timeFrom, b.timeFrom));
     // Přejezd patří ke dni, kdy začal (jinak by se jízda přes půlnoc počítala dvakrát).
-    const inReport = trips.filter(
-      (t) => toIsoDate(new Date(t.startAt)) === date && (workerId === null || t.driverId === workerId) && (options.placeIds === null || inFilter(t.toPlaceId) || inFilter(t.fromPlaceId))
-    );
-    const dayTrips = inReport.filter((t) => !hidePrivate || !t.isPrivate);
+    const inReport = trips.filter((t) => toIsoDate(new Date(t.startAt)) === date && pick.trip(t));
+    const dayTrips = inReport.filter((t) => !ctx.hidePrivate || !isPrivate(t));
     for (const t of inReport) {
-      if (!hidePrivate || !t.isPrivate) continue;
-      omitted.count++;
-      omitted.km += tripKm(t);
+      if (!ctx.hidePrivate || !isPrivate(t)) continue;
+      ctx.omitted.count++;
+      ctx.omitted.km += tripKm(t);
     }
     if (records.length === 0 && workStays.length === 0 && dayTrips.length === 0) continue;
 
     const points = await listRoutePointsForTrips(dayTrips.map((t) => t.id));
+    const tripAmountKc = dayTrips.reduce((sum, t) => sum + (pick.tripAmountKc?.(t) ?? 0), 0);
     days.push({
       date,
       label: formatDayLabel(date),
@@ -159,20 +160,44 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
         to: hm(Date.parse(t.endAt)),
         km: tripKm(t),
         estimate: t.isEstimate && t.kmOverride === null,
-        isPrivate: t.isPrivate,
+        isPrivate: isPrivate(t),
         route: trimPrivate((points.get(t.id) ?? []).map((p) => [p.latitude, p.longitude] as [number, number]), privatePlaces),
       })),
-      note,
+      note: pick.recordNotes ? dayNoteText(note, [...new Set(records.map((r) => r.note.trim()).filter(Boolean))]) : note,
       km: dayTrips.reduce((sum, t) => sum + tripKm(t), 0),
-      amountKc: records.reduce((sum, r) => sum + recordAmountKc(r), 0),
+      tripAmountKc,
+      amountKc: records.reduce((sum, r) => sum + recordAmountKc(r), 0) + tripAmountKc,
     });
   }
+  return days;
+}
 
-  const totals = { hour: 0, day: 0, recordKm: 0, tripKm: 0, amountKc: 0 };
+export async function collectReport(options: ReportOptions): Promise<ReportData> {
+  const places = await listPlaces(true);
+  const inFilter = (placeId: number | null) => options.placeIds === null || (placeId !== null && options.placeIds.includes(placeId));
+  const workerId = options.workerId ?? null;
+  const people = await listPeople(true);
+  const workerNames = new Map(people.map((p) => [p.id, p.name]));
+  const omitted: OmittedTrips = { count: 0, km: 0 };
+  const pick: DayPick = {
+    stay: (placeId) => (workerId === null || workerId === ME_ID) && inFilter(placeId),
+    // S filtrem míst: zápisy u vybraných míst + zápisy bez místa ve dnech s pobytem na vybraném místě.
+    record: (r, hasStay) => (workerId === null || r.workerId === workerId) && (options.placeIds === null || (r.placeId !== null ? inFilter(r.placeId) : hasStay)),
+    trip: (t) => (workerId === null || t.driverId === workerId) && (options.placeIds === null || inFilter(t.toPlaceId) || inFilter(t.fromPlaceId)),
+  };
+  const days = await collectDays(datesBetween(options.from, options.to), pick, { eff: await effectiveOrders(), places, hidePrivate: options.hidePrivateTrips ?? true, omitted });
+  return { options, days, omitted, ...summarize(days, workerNames), workerNames, placeNames: publicPlaceNames(places) };
+}
+
+export const publicPlaceNames = (places: Place[]) => new Map(places.filter((p) => !p.isPrivate && !p.isHome).map((p) => [p.id, p.name]));
+
+export function summarize(days: ReportDay[], workerNames: Map<number, string>): Pick<ReportData, 'totals' | 'byCategory' | 'byWorker'> {
+  const totals = { hour: 0, day: 0, recordKm: 0, tripKm: 0, tripAmountKc: 0, amountKc: 0 };
   const byName = new Map<string, { hour: number; day: number; km: number; amountKc: number }>();
   const byWorkerMap = new Map<number, { hours: number; days: number }>();
   for (const d of days) {
     totals.tripKm += d.km;
+    totals.tripAmountKc += d.tripAmountKc;
     totals.amountKc += d.amountKc;
     for (const r of d.records) {
       if (r.unit === 'hour') totals.hour += r.quantity;
@@ -190,7 +215,6 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
   }
   const byWorker =
     byWorkerMap.size > 1 ? [...byWorkerMap.entries()].map(([id, w]) => ({ name: workerNames.get(id) ?? 'Neznámý', ...w })).sort((a, b) => b.hours - a.hours) : [];
-  const placeNames = new Map(places.filter((p) => !p.isPrivate && !p.isHome).map((p) => [p.id, p.name]));
   const byCategory = [...byName.entries()].map(([name, e]) => ({
     name,
     quantities: [
@@ -202,8 +226,7 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
       .join(' + '),
     amountKc: e.amountKc,
   }));
-
-  return { options, days, omitted, totals, byCategory, workerNames, byWorker, placeNames };
+  return { totals, byCategory, byWorker };
 }
 
 // --- PDF (HTML pro expo-print) ---
@@ -265,32 +288,37 @@ async function mapHtml(day: ReportDay): Promise<string> {
 // Data jsou vždy od nejstaršího dne, otáčí se až při výpisu.
 const orderedDays = (data: ReportData) => sortDays(data.days, data.options.dayOrder ?? 'asc');
 
-export async function reportHtml(data: ReportData, settings: AppSettings): Promise<string> {
-  const { options, totals } = data;
-  const days = orderedDays(data);
-  const fmtDate = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}`;
-  const kc = (n: number) => (options.withPrices ? formatKc(n) : '');
+const fmtDate = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}`;
+
+export function headHtml(settings: AppSettings): string {
   const profile = [settings.profileName, settings.profileIco ? `IČO ${settings.profileIco}` : '', settings.profileDic ? `DIČ ${settings.profileDic}` : '', settings.profileAddress, settings.profilePhone, settings.profileEmail]
     .filter(Boolean)
     .map(esc)
     .join(' · ');
 
-  const parts: string[] = [];
-  parts.push(`<div class="head">${LOGO_SVG}<div class="who">${profile}</div></div>`);
-  const workerTitle = options.workerId != null ? ` · ${data.workerNames.get(options.workerId) ?? ''}` : '';
-  parts.push(`<h1>Výkaz práce ${fmtDate(options.from)} – ${fmtDate(options.to)}${esc(workerTitle)}</h1>`);
+  return `<div class="head">${LOGO_SVG}<div class="who">${profile}</div></div>`;
+}
 
-  // Souhrn
-  const sumParts = [
+export function summaryLabel({ totals, days }: ReportData): string {
+  return [
     totals.hour > 0 ? formatQuantity(totals.hour, 'hour') : null,
     totals.day > 0 ? formatQuantity(totals.day, 'day') : null,
     totals.tripKm > 0 ? `${formatNumberCs(Math.round(totals.tripKm * 10) / 10)} km najeto` : null,
     `${days.length} dní`,
-  ].filter(Boolean);
-  parts.push(`<div class="sum"><div>${sumParts.join(' · ')}</div>${options.withPrices ? `<div class="total">${formatKc(totals.amountKc)}</div>` : ''}</div>`);
-  if (data.byCategory.length > 0) {
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+// Rozpis po strojích a pracích, u více lidí i po lidech.
+export function workTableHtml(data: ReportData): string {
+  const { options, totals } = data;
+  const kc = (n: number) => (options.withPrices ? formatKc(n) : '');
+  const parts: string[] = [];
+  if (data.byCategory.length > 0 || totals.tripAmountKc > 0) {
     parts.push('<table class="cat">');
     for (const c of data.byCategory) parts.push(`<tr><td>${esc(c.name)}</td><td>${esc(c.quantities)}</td><td class="r">${kc(c.amountKc)}</td></tr>`);
+    if (totals.tripAmountKc > 0 && options.withPrices) parts.push(`<tr><td>Kilometry</td><td></td><td class="r">${kc(totals.tripAmountKc)}</td></tr>`);
     parts.push('</table>');
   }
   if (data.byWorker.length > 0) {
@@ -301,8 +329,13 @@ export async function reportHtml(data: ReportData, settings: AppSettings): Promi
     }
     parts.push('</table>');
   }
+  return parts.join('\n');
+}
 
-  // Dny
+export async function daysTableHtml(data: ReportData): Promise<string> {
+  const { options } = data;
+  const days = orderedDays(data);
+  const parts: string[] = [];
   parts.push(`<table class="days"><tr><th>Den</th><th>Práce a stroje</th><th class="r">Km</th>${options.withPrices ? '<th class="r">Kč</th>' : ''}</tr>`);
   for (const d of days) {
     const items = d.records
@@ -336,14 +369,29 @@ export async function reportHtml(data: ReportData, settings: AppSettings): Promi
     }
   }
   parts.push('</table>');
+  return parts.join('\n');
+}
 
-  if (options.signatureSvgPath) {
-    parts.push(
-      `<div class="sig"><svg viewBox="0 0 300 100" width="240" height="80"><path d="${options.signatureSvgPath}" fill="none" stroke="#131311" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg><div>Podpis · ${fmtDate(toIsoDate(new Date()))}</div></div>`
-    );
-  }
-  parts.push(`<div class="foot">Vytvořeno v appce Docházka ${fmtDate(toIsoDate(new Date()))}</div>`);
+export const signatureHtml = (path: string | null) =>
+  path
+    ? `<div class="sig"><svg viewBox="0 0 300 100" width="240" height="80"><path d="${path}" fill="none" stroke="#131311" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg><div>Podpis · ${fmtDate(toIsoDate(new Date()))}</div></div>`
+    : '';
 
+export async function reportHtml(data: ReportData, settings: AppSettings): Promise<string> {
+  const { options, totals } = data;
+  const workerTitle = options.workerId != null ? ` · ${data.workerNames.get(options.workerId) ?? ''}` : '';
+  return documentHtml([
+    headHtml(settings),
+    `<h1>Výkaz práce ${fmtDate(options.from)} – ${fmtDate(options.to)}${esc(workerTitle)}</h1>`,
+    `<div class="sum"><div>${summaryLabel(data)}</div>${options.withPrices ? `<div class="total">${formatKc(totals.amountKc)}</div>` : ''}</div>`,
+    workTableHtml(data),
+    await daysTableHtml(data),
+    signatureHtml(options.signatureSvgPath),
+  ]);
+}
+
+export function documentHtml(body: string[]): string {
+  const parts = [...body.filter(Boolean), `<div class="foot">Vytvořeno v appce Docházka ${fmtDate(toIsoDate(new Date()))}</div>`];
   return `<!doctype html><html><head><meta charset="utf-8"/><style>
   body{font-family:-apple-system,Helvetica,sans-serif;color:#131311;margin:28px;font-size:11px}
   .head{border-bottom:3px solid #F2B705;padding:0 0 10px;display:flex;align-items:center;justify-content:space-between;gap:16px}
@@ -359,6 +407,8 @@ export async function reportHtml(data: ReportData, settings: AppSettings): Promi
   .det td{border-bottom:1px solid #eee;color:#4a4740;font-size:10px;padding-top:0}
   .mut{color:#8b877c;font-size:10px}
   .cat td{border-bottom:none;padding:2px 4px}
+  .meta{color:#4a4740;font-size:12px;margin-bottom:6px}
+  .tot td{font-weight:700;border-top:2px solid #F2B705}
   .sig{margin-top:28px;font-size:10px;color:#4a4740}
   .foot{margin-top:24px;font-size:9px;color:#8b877c}
   </style></head><body>${parts.join('\n')}</body></html>`;
@@ -366,31 +416,28 @@ export async function reportHtml(data: ReportData, settings: AppSettings): Promi
 
 // --- CSV a XLSX ---
 
-function rowsForExport(data: ReportData): string[][] {
+export function rowsForExport(data: ReportData): string[][] {
   const withNotes = !!data.options.withNotes;
   const head = ['Datum', 'Den', 'Stroj / práce', 'Pracovník', 'Místo', 'Od', 'Do', 'Množství', 'Jednotka', 'Příplatek %', ...(data.options.withPrices ? ['Sazba Kč', 'Částka Kč'] : []), 'Km přejezdů', ...(withNotes ? ['Poznámka'] : [])];
   const unitName = { hour: 'h', day: 'den', km: 'km' } as const;
   const rows: string[][] = [head];
   for (const d of orderedDays(data)) {
     const base = [d.date, d.label.split(' ')[0]];
-    const note = withNotes ? [d.note.trim()] : [];
-    if (d.records.length === 0) rows.push([...base, '', '', '', '', '', '', '', '', ...(data.options.withPrices ? ['', ''] : []), formatNumberCs(Math.round(d.km * 10) / 10), ...note]);
-    d.records.forEach((r, i) => {
-      rows.push([
-        ...base,
-        r.categoryName,
-        data.workerNames.get(r.workerId) ?? '',
-        r.placeId !== null ? (data.placeNames.get(r.placeId) ?? '') : '',
-        r.timeFrom ?? '',
-        r.timeTo ?? '',
-        formatNumberCs(r.quantity),
-        unitName[r.unit],
-        formatNumberCs(r.surchargePct),
-        ...(data.options.withPrices ? [formatNumberCs(r.rateKc), formatNumberCs(Math.round(recordAmountKc(r) * 100) / 100)] : []),
-        i === 0 ? formatNumberCs(Math.round(d.km * 10) / 10) : '',
-        ...(withNotes ? [i === 0 ? d.note.trim() : ''] : []),
-      ]);
-    });
+    const lines = d.records.map((r) => [
+      r.categoryName,
+      data.workerNames.get(r.workerId) ?? '',
+      r.placeId !== null ? (data.placeNames.get(r.placeId) ?? '') : '',
+      r.timeFrom ?? '',
+      r.timeTo ?? '',
+      formatNumberCs(r.quantity),
+      unitName[r.unit],
+      formatNumberCs(r.surchargePct),
+      ...(data.options.withPrices ? [formatNumberCs(r.rateKc), formatNumberCs(Math.round(recordAmountKc(r) * 100) / 100)] : []),
+    ]);
+    if (data.options.withPrices && d.tripAmountKc > 0) lines.push(['Kilometry', '', '', '', '', '', '', '', '', formatNumberCs(Math.round(d.tripAmountKc * 100) / 100)]);
+    if (lines.length === 0) lines.push(Array(data.options.withPrices ? 10 : 8).fill(''));
+    // Km a poznámka dne jen jednou, u prvního řádku dne.
+    lines.forEach((line, i) => rows.push([...base, ...line, i === 0 ? formatNumberCs(Math.round(d.km * 10) / 10) : '', ...(withNotes ? [i === 0 ? d.note.trim() : ''] : [])]));
   }
   return rows;
 }

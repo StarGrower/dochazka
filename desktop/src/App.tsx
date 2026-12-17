@@ -55,6 +55,7 @@ export default function App() {
   const unsaved = useRef<Unsaved | null>(null); // rozdělané úpravy dne nebo faktury
   const [orderView, setOrderView] = useState<OrderView>({ kind: 'list' });
   const [invoiceView, setInvoiceView] = useState<InvoiceView>({ kind: 'list' });
+  const [reportOrder, setReportOrder] = useState<number | null>(null); // výkaz otevřený ze zakázky
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
   const [lock, setLock] = useState<LockConfig | null>(null); // null = zámek vypnutý
   const [closed, setClosed] = useState<'start' | 'idle' | null>(null); // zamčeno
@@ -177,7 +178,7 @@ export default function App() {
           <button className={screen === 'day' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('day')}><Icon name="dny" />Dny a docházka</button>
           <button className={screen === 'orders' ? 'on' : ''} disabled={locked || !profile} onClick={() => { go('orders'); setOrderView({ kind: 'list' }); }}><Icon name="zakazky" />Zakázky</button>
           <button className={screen === 'invoices' ? 'on' : ''} disabled={locked || !profile} onClick={() => leave(() => { setNotice(null); setScreen('invoices'); setInvoiceView({ kind: 'list' }); })}><Icon name="faktury" />Faktury</button>
-          <button className={screen === 'reports' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('reports')}><Icon name="vykazy" />Výkazy</button>
+          <button className={screen === 'reports' ? 'on' : ''} disabled={locked || !profile} onClick={() => { setReportOrder(null); go('reports'); }}><Icon name="vykazy" />Výkazy</button>
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
           <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
           <button className={screen === 'settings' ? 'on' : ''} disabled={locked || !ready} onClick={() => go('settings')}><Icon name="nastaveni" />Nastavení</button>
@@ -224,11 +225,11 @@ export default function App() {
         ) : screen === 'day' ? (
           <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
         ) : screen === 'orders' ? (
-          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onInvoice={(orderId) => { setInvoiceView({ kind: 'edit', orderId }); go('invoices'); }} onError={onError} />
+          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onInvoice={(orderId) => { setInvoiceView({ kind: 'edit', orderId }); go('invoices'); }} onReport={(orderId) => { setReportOrder(orderId); go('reports'); }} onError={onError} />
         ) : screen === 'invoices' ? (
           <Invoices view={invoiceView} onView={(v) => leave(() => setInvoiceView(v))} onUnsaved={onUnsaved} onSend={() => go('send')} onError={onError} />
         ) : screen === 'reports' ? (
-          <Reports onError={onError} />
+          <Reports key={reportOrder ?? 0} orderId={reportOrder} onError={onError} />
         ) : screen === 'send' ? (
           <Send profile={profile} onDone={() => go('overview')} />
         ) : screen === 'changes' ? (

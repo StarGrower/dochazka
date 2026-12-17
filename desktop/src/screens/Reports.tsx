@@ -1,4 +1,5 @@
-// Výkaz pro šéfa: období, místa, pracovník a volby; PDF, tisk, Excel, CSV.
+// Výkaz pro šéfa: období (místa, pracovník) nebo vybrané zakázky a volby;
+// PDF, tisk, Excel, CSV, u víc zakázek i složka nebo ZIP.
 // Soukromá místa se nikdy nevypíšou, soukromé jízdy jen na přání (packages/core/report.ts).
 
 import { useEffect, useState } from 'react';
@@ -6,13 +7,16 @@ import { useEffect, useState } from 'react';
 import '../mapImage';
 import { getSettings, listPlaces, updateSettings } from '../../../packages/core/db';
 import { toIsoDate } from '../../../packages/core/format';
-import { listPeople } from '../../../packages/core/orders';
+import { listOrders, listPeople } from '../../../packages/core/orders';
+import { collectOrdersReport, ordersFileNames, ordersReportHtml, ordersReportXlsx, splitOrders, withOptions, type OrdersReport } from '../../../packages/core/ordersReport';
 import { A4_REPORT } from '../../../packages/core/pdfPage';
 import { collectReport, reportCsv, reportHtml, reportXlsx, type ReportData, type ReportOptions } from '../../../packages/core/report';
 import { omittedText } from '../../../packages/core/tripKind';
-import type { AppSettings, DayOrder, Person, Place } from '../../../packages/core/types';
+import type { AppSettings, DayOrder, Order, Person, Place } from '../../../packages/core/types';
+import { zipOf, type NamedFile } from '../invoicePdf';
+import OrderPicker from '../OrderPicker';
 import PdfPreview, { DayOrderPick, Saved, Toggle } from '../PdfPreview';
-import { saveAs } from '../printing';
+import { pdfBytes, saveAllTo, saveAs } from '../printing';
 import SignaturePad from '../SignaturePad';
 
 const PERIODS = [['thisWeek', 'Tento týden'], ['lastWeek', 'Minulý týden'], ['thisMonth', 'Tento měsíc'], ['lastMonth', 'Minulý měsíc'], ['custom', 'Vlastní']] as const;
@@ -31,7 +35,15 @@ function range(p: Period): { from: string; to: string } {
 
 type Options = Pick<ReportOptions, 'withPrices' | 'withMap' | 'detailed' | 'withNotes' | 'hidePrivateTrips'>;
 
-export default function Reports({ onError }: { onError(e: unknown): void }) {
+type Preview = { html: string } & ({ data: ReportData; orders?: undefined } | { orders: OrdersReport; data?: undefined });
+type Output = 'one' | 'folder' | 'zip';
+
+// orderId: otevřeno z detailu zakázky, rovnou s ní vybranou.
+export default function Reports({ orderId, onError }: { orderId?: number | null; onError(e: unknown): void }) {
+  const [mode, setMode] = useState<'period' | 'orders'>(orderId ? 'orders' : 'period');
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [picked, setPicked] = useState<number[]>(orderId ? [orderId] : []);
+  const [output, setOutput] = useState<Output>('one');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
@@ -46,17 +58,48 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   const [busy, setBusy] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ data: ReportData; html: string } | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
 
   useEffect(() => {
     getSettings().then(setSettings).catch(onError);
     listPlaces().then((p) => setPlaces(p.filter((x) => !x.isPrivate && !x.isHome))).catch(onError);
     listPeople().then(setPeople).catch(onError);
+    listOrders().then(setOrders).catch(onError);
   }, [onError]);
   if (!settings) return null;
 
   const valid = dates.from !== '' && dates.to !== '' && dates.from <= dates.to;
   const name = `Vykaz-${dates.from}-az-${dates.to}`;
+
+  // Zakázky jdou za sebou tak, jak jsou v seznamu.
+  const chosen = orders.filter((o) => picked.includes(o.id)).map((o) => o.id);
+  const separate = output !== 'one' && chosen.length > 1;
+  const saveOrders = async (report: OrdersReport, format: 'pdf' | 'xlsx') => {
+    const list = separate ? splitOrders(report) : [report];
+    const names = ordersFileNames(list);
+    const content = async (r: OrdersReport) => (format === 'xlsx' ? ordersReportXlsx(r) : pdfBytes(await ordersReportHtml(r, settings), A4_REPORT));
+    const all = async () => {
+      const files: NamedFile[] = [];
+      for (const [i, r] of list.entries()) files.push({ name: `${names[i]}.${format}`, bytes: await content(r) });
+      return files;
+    };
+    if (!separate) return saveAs(`${names[0]}.${format}`, () => content(report));
+    if (output === 'zip') return saveAs(`Zakazky-${toIsoDate(new Date())}.zip`, async () => zipOf(await all()));
+    return saveAllTo(all);
+  };
+  const makeOrders = async (format: 'pdf' | 'xlsx') => {
+    setBusy(true);
+    setEmpty(false);
+    setSaved(null);
+    try {
+      const report = await collectOrdersReport(chosen, { ...options, dayOrder: settings.reportDayOrder, signatureSvgPath: signing ? signature : null });
+      if (format === 'pdf') setPreview({ orders: report, html: await ordersReportHtml(report, settings) });
+      else setSaved(await saveOrders(report, 'xlsx'));
+    } catch (e) {
+      onError(e);
+    }
+    setBusy(false);
+  };
 
   const make = async (format: 'pdf' | 'xlsx' | 'csv') => {
     setBusy(true);
@@ -84,8 +127,14 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   // Volba v náhledu platí i pro obrazovku (a tedy i pro Excel).
   const redo = async (change: Partial<ReportOptions>) => {
     if (!preview) return;
-    const next = { ...preview.data.options, ...change };
     try {
+      if (preview.orders) {
+        const now = preview.orders;
+        const report = change.hidePrivateTrips !== undefined ? await collectOrdersReport(now.parts.map((p) => p.order.id), { ...now.options, ...change }) : withOptions(now, change);
+        setPreview({ orders: report, html: await ordersReportHtml(report, settings) });
+        return;
+      }
+      const next = { ...preview.data.options, ...change };
       // Jiné jízdy = jiná data, ostatní volby mění jen vzhled.
       const data = change.hidePrivateTrips !== undefined ? await collectReport(next) : { ...preview.data, options: next };
       setPreview({ data, html: await reportHtml(data, settings) });
@@ -106,16 +155,38 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   const notes = <Toggle label="Zahrnout poznámky ke dnům" hint="Výkaz jde ven, proto jsou běžně vypnuté" value={options.withNotes ?? false} onChange={(withNotes) => change({ withNotes })} />;
 
   const noPrivate = <Toggle label="Bez soukromých jízd" hint="Vynechá jejich km i trasy" value={options.hidePrivateTrips ?? true} onChange={(hidePrivateTrips) => change({ hidePrivateTrips })} />;
-  const omitted = preview && omittedText(preview.data.omitted);
+  const omitted = preview && omittedText((preview.orders ?? preview.data).omitted);
+  const ready = mode === 'orders' ? chosen.length > 0 : valid;
 
   return (
     <>
       <header>
         <h1 className="cd">Výkaz pro šéfa</h1>
-        <div className="muted" style={{ marginTop: 6 }}>Soukromá místa se ve výkazu nikdy nezobrazí. Přehled jedné zakázky vytvoříš v jejím detailu.</div>
+        <div className="muted" style={{ marginTop: 6 }}>Soukromá místa se ve výkazu nikdy nezobrazí.</div>
       </header>
       <section className="columns">
         <div className="panel stack" style={{ flex: 1, minWidth: 0, gap: 16 }}>
+          <div className="row" style={{ gap: 8 }} role="group" aria-label="Výkaz podle">
+            <button className={`chip ${mode === 'period' ? 'on' : ''}`} aria-pressed={mode === 'period'} onClick={() => setMode('period')}>Období</button>
+            <button className={`chip ${mode === 'orders' ? 'on' : ''}`} aria-pressed={mode === 'orders'} onClick={() => setMode('orders')}>Zakázky</button>
+          </div>
+          {mode === 'orders' && (
+            <>
+              <h2 className="cd">Zakázky</h2>
+              <OrderPicker orders={orders} selected={chosen} onChange={setPicked} />
+              {chosen.length > 1 && (
+                <>
+                  <h2 className="cd">Výstup</h2>
+                  <div className="row" style={{ gap: 8 }}>
+                    {([['one', 'Jeden soubor'], ['folder', 'Soubor pro každou, do složky'], ['zip', 'Soubor pro každou, v ZIPu']] as const).map(([key, label]) => <button key={key} className={`chip ${output === key ? 'on' : ''}`} aria-pressed={output === key} onClick={() => setOutput(key)}>{label}</button>)}
+                  </div>
+                  {output === 'one' && <div className="muted small">V PDF začíná každá zakázka na nové stránce, na konci je souhrn. V Excelu má každá svůj list.</div>}
+                </>
+              )}
+            </>
+          )}
+          {mode === 'period' && (
+            <>
           <h2 className="cd">Období</h2>
           <div className="row" style={{ gap: 8 }}>
             {PERIODS.map(([key, label]) => <button key={key} className={`chip ${period === key ? 'on' : ''}`} onClick={() => { setPeriod(key); if (key !== 'custom') setDates(range(key)); }}>{label}</button>)}
@@ -142,6 +213,8 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
               </div>
             </>
           )}
+            </>
+          )}
         </div>
         <div className="panel stack" style={{ flex: '0 0 380px', gap: 16 }}>
           <h2 className="cd">Volby</h2>
@@ -158,13 +231,13 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
       {empty && <div className="notice">V tomhle období nejsou žádné zápisy ani pobyty.</div>}
       {saved && <Saved path={saved} onError={onError} />}
       <div className="row">
-        <button className="btn p" disabled={busy || !valid} onClick={() => make('pdf')}>{busy ? 'Připravuji…' : 'Náhled, PDF a tisk'}</button>
-        <button className="btn" disabled={busy || !valid} onClick={() => make('xlsx')}>Uložit Excel…</button>
-        <button className="btn" disabled={busy || !valid} onClick={() => make('csv')}>Uložit CSV…</button>
+        <button className="btn p" disabled={busy || !ready} onClick={() => (mode === 'orders' ? makeOrders('pdf') : make('pdf'))}>{busy ? 'Připravuji…' : 'Náhled, PDF a tisk'}</button>
+        <button className="btn" disabled={busy || !ready} onClick={() => (mode === 'orders' ? makeOrders('xlsx') : make('xlsx'))}>Uložit Excel…</button>
+        {mode === 'period' && <button className="btn" disabled={busy || !valid} onClick={() => make('csv')}>Uložit CSV…</button>}
       </div>
 
       {preview && (
-        <PdfPreview title="Výkaz pro šéfa" html={preview.html} page={A4_REPORT} fileName={`${name}.pdf`} onClose={() => setPreview(null)}>
+        <PdfPreview title={preview.orders ? 'Výkaz zakázek' : 'Výkaz pro šéfa'} html={preview.html} page={A4_REPORT} fileName={preview.orders ? `${ordersFileNames([preview.orders])[0]}.pdf` : `${name}.pdf`} save={preview.orders && separate ? () => saveOrders(preview.orders!, 'pdf') : undefined} onClose={() => setPreview(null)}>
           {prices}
           {notes}
           {noPrivate}

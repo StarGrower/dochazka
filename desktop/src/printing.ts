@@ -2,7 +2,7 @@
 // telefonu, jen okraje papíru určuje CSS (na iOS je dělá tisk sám).
 
 import type { PdfPage } from '../../packages/core/pdfPage';
-import { makePdf, pickSave, writeFile } from './platform';
+import { makePdf, pickFolder, pickSave, writeFile } from './platform';
 
 // Okraje platí na každé straně, i na druhé a další.
 export function paperHtml(html: string, page: PdfPage): string {
@@ -19,6 +19,16 @@ export async function saveAs(name: string, content: () => Uint8Array | Promise<U
   const path = await pickSave(name);
   if (path) await writeFile(path, await content());
   return path;
+}
+
+// Víc souborů do vybrané složky; nic nepřepíše. Vrátí cestu prvního, null = zrušeno.
+export async function saveAllTo(files: () => Promise<{ name: string; bytes: Uint8Array }[]>): Promise<string | null> {
+  const folder = await pickFolder();
+  if (!folder) return null;
+  const sep = folder.includes('\\') ? '\\' : '/';
+  const paths: string[] = [];
+  for (const f of await files()) paths.push(await writeFile(`${folder}${folder.endsWith(sep) ? '' : sep}${f.name}`, f.bytes));
+  return paths[0] ?? null;
 }
 
 const RANGE = {
