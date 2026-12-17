@@ -176,15 +176,16 @@ export default function WorkItemSheet({
   const price = category ? priceFor(category, unit, workerId) : { rateKc: 0, surchargePct: 0 };
   const worker = people.find((p) => p.id === workerId);
   const place = places.find((p) => p.id === placeId);
+  const noLocation = mode?.kind === 'edit' && mode.record.noLocation && placeId === null;
 
   const renderAssignment = (locked: boolean) => (
     <>
-      <OrderPicker orders={orders} value={orderId} onChange={setOrderId} locked={locked} autoName={autoOrderName(placeId, workerId)} />
+      <OrderPicker orders={orders} value={orderId} onChange={setOrderId} locked={locked} autoName={noLocation ? null : autoOrderName(placeId, workerId)} />
 
       <Text style={styles.label}>MÍSTO</Text>
       <TouchableOpacity style={styles.selector} onPress={() => setPickingPlace(true)}>
         <Text style={styles.selectorText} numberOfLines={1}>
-          {place ? place.name : 'Podle mých pobytů'}
+          {place ? place.name : noLocation ? 'Bez polohy' : 'Podle mých pobytů'}
         </Text>
         <Text style={styles.selectorChevron}>›</Text>
       </TouchableOpacity>

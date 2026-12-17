@@ -9,6 +9,7 @@ import { buildDayTimeline, localDayBounds, type TimelineStay } from '../../../pa
 import { formatDayLong, formatHodiny, formatKc, formatNumberCs, UNIT_RATE_LABEL, UNIT_SHORT } from '../../../packages/core/format';
 import { holidayName } from '../../../packages/core/holidays';
 import { autoOrderFor } from '../../../packages/core/orders';
+import { NO_LOCATION_LABEL } from '../../../packages/core/orderWork';
 import { formatDurationHM } from '../../../packages/core/stayProposal';
 import { tripKm } from '../../../packages/core/tripPlan';
 import { ME_ID, type RateUnit, type VisitWithPlace } from '../../../packages/core/types';
@@ -236,6 +237,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
           </>
         )}
         <span className="end" style={{ alignItems: 'center' }}>
+          {r.original?.noLocation && r.placeId === null && <span className="muted small">{NO_LOCATION_LABEL}</span>}
           {price && r.quantity !== null && price.rateKc > 0 && (
             <span className="muted small" title={`${formatNumberCs(price.rateKc)} ${UNIT_RATE_LABEL[r.unit]}${price.surchargePct ? ` + ${formatNumberCs(price.surchargePct)} %` : ''}`}>{formatKc(recordAmountKc({ quantity: r.quantity, ...price }))}</span>
           )}

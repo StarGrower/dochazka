@@ -210,6 +210,7 @@ class Converter {
     const data: Record<string, TransferValue> = {};
     for (const [col, value] of Object.entries(r)) {
       if (col === 'id' || col === 'uuid' || col === 'updated_at' || e.geo?.includes(col)) continue;
+      if (e.added && col in e.added && value === e.added[col]) continue;
       const ref = e.refs?.[col];
       data[col] = ref ? this.ref(ref, value) : value;
     }

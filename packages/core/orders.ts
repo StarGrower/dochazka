@@ -275,7 +275,8 @@ function orderFor(orders: Order[], placeId: number | null, date: string): number
 // (zakázka se u vyfakturovaných zafixuje). Pravidla dopočtu:
 // - vyfakturovaná -> uložená zakázka podkladu; ruční -> uložená (-1 = žádná);
 // - jinak podle místa položky a období zakázky; moje položka bez místa podle
-//   mých pobytů dne (jen když patří jediné zakázce); kolega bez místa nikam;
+//   mých pobytů dne (jen když patří jediné zakázce); kolega bez místa a
+//   práce přidaná bez polohy (v15) nikam;
 // - přejezd podle místa příjezdu, jinak odjezdu; soukromý nikam.
 export interface EffectiveOrders {
   records: Map<number, number | null>;
@@ -301,15 +302,15 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
   }
 
   const records = new Map<number, number | null>();
-  const recs = await db.getAllAsync<{ id: number; date: string; place_id: number | null; worker_id: number; order_id: number | null; order_manual: number; invoice_batch_id: number | null }>(
-    'SELECT id, date, place_id, worker_id, order_id, order_manual, invoice_batch_id FROM day_work_records'
+  const recs = await db.getAllAsync<{ id: number; date: string; place_id: number | null; worker_id: number; order_id: number | null; order_manual: number; invoice_batch_id: number | null; no_location: number }>(
+    'SELECT id, date, place_id, worker_id, order_id, order_manual, invoice_batch_id, no_location FROM day_work_records'
   );
   for (const r of recs) {
     if (r.invoice_batch_id !== null) records.set(r.id, r.order_id !== null && r.order_id > 0 ? r.order_id : null);
     else if (r.order_manual === 1) records.set(r.id, stored(r.order_id));
     else {
       let o = orderFor(withPlaces, r.place_id, r.date);
-      if (o === null && r.place_id === null && r.worker_id === ME_ID) {
+      if (o === null && r.place_id === null && r.worker_id === ME_ID && r.no_location === 0) {
         const set = dayOrder.get(r.date);
         o = set && set.size === 1 ? [...set][0] : null;
       }

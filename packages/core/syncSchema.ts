@@ -21,6 +21,10 @@ export interface SyncEntity {
   geo?: string[];
   skip?: string[]; // jen místní / velké sloupce (nejsou v data)
   where?: string; // které řádky se vůbec přenášejí
+  // Sloupce přidané po verzi 14 a jejich výchozí hodnota. Výchozí hodnota se
+  // do záznamu nepíše: otisk starších záznamů zůstane stejný jako před
+  // aktualizací, jinak by první přenos po ní hlásil rozdíly, které nejsou.
+  added?: Record<string, number>;
 }
 
 export const SYNC_ENTITIES: SyncEntity[] = [
@@ -37,6 +41,7 @@ export const SYNC_ENTITIES: SyncEntity[] = [
     table: 'day_work_records',
     refs: { category_id: 'work_categories', trip_id: 'trips', place_id: 'places', order_id: 'orders', invoice_batch_id: 'invoice_batches', worker_id: 'people', author_id: 'people' },
     softRefs: ['trip_id'],
+    added: { no_location: 0 },
   },
   {
     table: 'visits',

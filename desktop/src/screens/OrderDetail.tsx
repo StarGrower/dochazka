@@ -6,10 +6,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatHodiny, formatKc, formatNumberCs, todayIso, toIsoDate } from '../../../packages/core/format';
 import { EXPENSE_LABEL } from '../../../packages/core/orderReport';
 import { BUDGET_WARN_PCT } from '../../../packages/core/orderStats';
+import { getSettings, listCategories } from '../../../packages/core/db';
+import { deleteOrderWork, listOrderWork } from '../../../packages/core/orderWork';
 import { addExpense, createInvoiceBatch, deleteExpense, deleteInvoiceBatch, getOrderDetail, listPeople, orderPeriod, setInvoiceBatchPaid, type OrderDetail } from '../../../packages/core/orders';
-import type { ExpenseCategory, InvoiceBatch, OrderExpense, Person } from '../../../packages/core/types';
+import { ME_ID, type AppSettings, type DayWorkRecordWithCategory, type ExpenseCategory, type InvoiceBatch, type OrderExpense, type Person, type WorkCategory } from '../../../packages/core/types';
+import { recordAmountKc } from '../../../packages/core/workCalc';
 import { ask, Modal } from '../dialog';
 import { NumberField, Select, type Option } from '../fields';
+import OrderWorkForm from '../OrderWorkForm';
 import { Icon } from '../ui';
 import OrderEdit from './OrderEdit';
 import OrderExport from './OrderExport';
@@ -40,6 +44,9 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
   const [editing, setEditing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [expense, setExpense] = useState<{ amountKc: number | null; description: string; category: ExpenseCategory; date: string } | null>(null);
+  const [work, setWork] = useState<{ list: DayWorkRecordWithCategory[]; categories: WorkCategory[]; settings: AppSettings } | null>(null); // práce bez polohy
+  const [editingWork, setEditingWork] = useState<DayWorkRecordWithCategory | 'new' | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [batchNote, setBatchNote] = useState<string | null>(null); // otevřené okno podkladu
 
   const load = useCallback(async () => {
@@ -47,6 +54,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
     if (!d) return onBack();
     setDetail(d);
     setPeople(await listPeople());
+    setWork({ list: await listOrderWork(orderId), categories: await listCategories(true), settings: await getSettings() });
     // onBack se mění s každým překreslením okna, zakázka tím nová není
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, worker]);
@@ -65,6 +73,9 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
   const removeExpense = async (e: OrderExpense) => {
     if (await ask({ title: 'Smazat výdaj?', text: `${e.description || EXPENSE_LABEL[e.category]} · ${formatKc(e.amountKc)}`, yes: 'Smazat' })) await deleteExpense(e.id);
   };
+  const removeWork = async (w: DayWorkRecordWithCategory) => {
+    if (await ask({ title: 'Smazat práci?', text: `${cz(w.date)} · ${w.categoryName} · ${formatHodiny(w.quantity)}`, yes: 'Smazat' })) await deleteOrderWork(w);
+  };
   const removeBatch = async (b: InvoiceBatch) => {
     const text = `${[b.note, formatKc(b.totalKc)].filter(Boolean).join(' · ')}\n\nPráce bude zase nevyfakturovaná.${b.note.startsWith('Faktura č.') ? ' Zruší se i faktura (zůstane v seznamu jako zrušená).' : ''}`;
     if (await ask({ title: 'Zrušit podklad?', text, yes: 'Zrušit podklad', no: 'Nechat' })) await deleteInvoiceBatch(b);
@@ -82,12 +93,14 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           <StatusBadge status={order.status} />
         </div>
         <div className="row">
+          <button className="btn" onClick={() => setEditingWork('new')}>+ Přidat práci</button>
           <button className="btn" onClick={onAssign}>Přidat nepřiřazenou práci</button>
           <button className="btn" onClick={() => setExporting(true)}>PDF, Excel, tisk</button>
           <button className="btn" onClick={() => setEditing(true)}>Upravit zakázku</button>
         </div>
       </header>
 
+      {warning && <div className="notice bad" role="status" style={{ whiteSpace: 'pre-line' }}>Pozor, nevyřešená závada. {warning}</div>}
       {people.length > 1 && (
         <div className="row" style={{ gap: 8 }}>
           {[{ id: null as number | null, name: 'Všichni' }, ...people].map((p) => <button key={p.id ?? 'vse'} className={`chip ${worker === p.id ? 'on' : ''}`} onClick={() => setWorker(p.id)}>{p.name}</button>)}
@@ -153,6 +166,27 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           {stats.people.length > 0 && (
             <div className="panel"><h2 className="cd">Lidé</h2><table className="lines"><tbody>{stats.people.map((p) => <Line key={p.name} name={p.name} value={formatHodiny(p.hours)} />)}</tbody></table></div>
           )}
+          {work && work.list.length > 0 && (
+            <div className="panel">
+              <h2 className="cd">Práce bez polohy</h2>
+              <table className="lines"><tbody>
+                {work.list.map((w) => (
+                  <tr key={w.id}>
+                    <td>{cz(w.date)} <span className="muted small">{[w.categoryName, formatHodiny(w.quantity), w.workerId !== ME_ID && people.find((p) => p.id === w.workerId)?.name, w.note.trim()].filter(Boolean).join(' · ')}</span></td>
+                    <td className="r"><b>{formatKc(recordAmountKc(w))}</b></td>
+                    <td className="r" style={{ width: 130 }}>
+                      {w.invoiceBatchId ? <span className="muted small">vyfakturováno</span> : (
+                        <>
+                          <button className="link" style={{ padding: 0 }} onClick={() => setEditingWork(w)}>Upravit</button>{' '}
+                          <button className="link red" style={{ padding: 0 }} onClick={act(() => removeWork(w))}>Smazat</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </div>
+          )}
           <div className="panel">
             <div className="row between"><h2 className="cd">Výdaje</h2><button className="link" onClick={() => setExpense({ amountKc: null, description: '', category: 'material', date: todayIso() })}>+ Přidat výdaj</button></div>
             <table className="lines"><tbody>
@@ -188,6 +222,13 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
 
       {exporting && <OrderExport detail={detail} workerName={workerName} onClose={() => setExporting(false)} onError={onError} />}
       {editing && <OrderEdit orderId={orderId} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load().catch(onError); }} onDeleted={onBack} onError={onError} />}
+      {editingWork && work && (
+        <OrderWorkForm orderId={orderId} original={editingWork === 'new' ? null : editingWork} categories={work.categories} people={people} settings={work.settings} onClose={() => setEditingWork(null)} onSaved={(w) => {
+          setEditingWork(null);
+          setWarning(w);
+          load().catch(onError);
+        }} />
+      )}
       {expense && (
         <Modal title="Výdaj k zakázce" onClose={() => setExpense(null)} actions={
           <>

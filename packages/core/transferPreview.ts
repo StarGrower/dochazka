@@ -55,7 +55,7 @@ export const FIELD: Record<string, string> = {
   rate_day_kc: 'Sazba za den', rate_km_kc: 'Sazba za km', color: 'Barva', price_total_kc: 'Cena', invoice_batch_id: 'Vyfakturováno', price_mode: 'Cena zakázky', payment: 'Platba', category: 'Druh',
   billable: 'Fakturovat', default_unit: 'Výchozí jednotka', weekend_pct: 'Víkend %', holiday_pct: 'Svátek %', plate: 'SPZ', counter_unit: 'Počitadlo', is_home: 'Domov',
   fueled_at: 'Tankováno', counter_value: 'Stav počitadla', done_at: 'Provedeno', work_done: 'Práce', material: 'Materiál', done_by: 'Provedl', severity: 'Závažnost',
-  resolved_at: 'Vyřešeno', resolution_note: 'Řešení', month: 'Měsíc',
+  resolved_at: 'Vyřešeno', resolution_note: 'Řešení', month: 'Měsíc', no_location: 'Bez polohy',
 };
 
 export const STATUS: Record<string, string> = {
@@ -94,7 +94,7 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
     if (Array.isArray(v)) return String(v.length);
     if (typeof v === 'object') return 'jiné';
     if (col === 'status') return STATUS[String(v)] ?? String(v);
-    if (/^is_/.test(col)) return v ? 'ano' : 'ne';
+    if (/^(is_|no_location$)/.test(col)) return v ? 'ano' : 'ne';
     if (/_kc$/.test(col)) return formatKc(Number(v));
     if (/^(road_)?distance_m$/.test(col)) return `${formatNumberCs(Number(v) / 1000)} km`;
     if (/_at$/.test(col)) return `${new Date(String(v)).toLocaleDateString('cs-CZ')} ${time(v)}`;
@@ -140,7 +140,7 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
     const day = column ? isoDay(r.data[column]) : null;
     const differs =
       i.local && i.incoming
-        ? Object.keys(i.incoming.data).filter((k) => JSON.stringify(i.incoming!.data[k]) !== JSON.stringify(i.local!.data[k]))
+        ? [...new Set([...Object.keys(i.incoming.data), ...Object.keys(i.local.data)])].filter((k) => JSON.stringify(i.incoming!.data[k]) !== JSON.stringify(i.local!.data[k]))
         : [];
     const side = (x: TransferRecord | null): PreviewSide | null => {
       if (!x) return null;

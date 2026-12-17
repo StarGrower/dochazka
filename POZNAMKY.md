@@ -1685,3 +1685,9 @@ pak navážu etapou 2 (uložená místa).
 - Chrání před zvědavým kolegou, databázi nešifruje. Zamčená appka zůstává pod zámkem rozdělaná, neuložené úpravy se neztratí.
 - **Windows Hello** funguje i mimo Microsoft Store, dotaz musí patřit k oknu appky (`IUserConsentVerifierInterop`), jinak se otevře za ním. Na počítači bez nastaveného Hello se volba neukáže.
 - **Ztracené heslo i kód**: se zavřenou appkou smazat ve `spolecne.db` řádek `nastaveni` s klíčem `zamek`. O data se nepřijde.
+
+## Úpravy 1–5 (prosinec 2026)
+- **PC nikdy nesleduje polohu**: okno má `Permissions-Policy: geolocation=()` (`tauri.conf.json`) a `scripts/check-desktop-location.js` při každém sestavení hlídá, že se v kódu počítače žádný přístup k poloze neobjeví.
+- **Práce bez polohy** (`packages/core/orderWork.ts`, v15): obyčejný zápis práce s ruční zakázkou a `no_location = 1`, ne nová tabulka. Sám se tak počítá do zakázky, výkazů, faktur i kalendáře. S pobyty dne nesouvisí: žádný neodškrtne a bez své zakázky nespadne do zakázky dne. Jakmile dostane místo, je to běžný zápis.
+- **Nové sloupce v přenosu**: sloupec přidaný po v14 patří do `added` v `syncSchema.ts`. Výchozí hodnota se do záznamu nepíše, takže otisky starších záznamů zůstanou stejné. Bez toho by první přenos po aktualizaci hlásil falešné rozdíly.
+- Testy: `npm run test:upravy`.

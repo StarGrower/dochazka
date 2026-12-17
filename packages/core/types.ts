@@ -51,6 +51,7 @@ export interface DayWorkRecord {
   timeFrom: string | null;
   timeTo: string | null;
   note: string; // migrace v11: poznámka jen pro zakázku záznamu ('' = žádná)
+  noLocation: boolean; // migrace v15: práce přidaná v zakázce, bez místa a polohy
 }
 
 export interface DayWorkRecordWithCategory extends DayWorkRecord {

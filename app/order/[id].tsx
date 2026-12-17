@@ -13,9 +13,10 @@ import DayOrderRow from '@/components/DayOrderRow';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import OrderBadge from '@/components/OrderBadge';
+import OrderWorkSheet from '@/components/OrderWorkSheet';
 import PdfPreview from '@/components/PdfPreview';
 import ToggleRow from '@/components/ToggleRow';
-import { getSettings, updateSettings } from '@/lib/db';
+import { getSettings, listCategories, updateSettings } from '@/lib/db';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from '@/lib/format';
 import { syncInvoiceReminders } from '@/lib/invoiceReminders';
 import { EXPENSE_LABEL, orderReportHtml, orderReportXlsx, type OrderReportKind } from '@/lib/orderReport';
@@ -32,8 +33,10 @@ import {
   type OrderDetail,
 } from '@/lib/orders';
 import { BUDGET_WARN_PCT } from '@/lib/orderStats';
+import { listOrderWork } from '@/lib/orderWork';
 import { safeFileName, shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
-import type { AppSettings, Client, DayOrder, ExpenseCategory, Person } from '@/lib/types';
+import { ME_ID, type AppSettings, type Client, type DayOrder, type DayWorkRecordWithCategory, type ExpenseCategory, type Person, type WorkCategory } from '@/lib/types';
+import { recordAmountKc } from '@/lib/workCalc';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 const SHEET_CLOSE_MS = 400; // animace zavření okna zespodu
@@ -59,11 +62,20 @@ export default function OrderDetailScreen() {
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState<Person[]>([]);
   const [workerFilter, setWorkerFilter] = useState<number | null>(null);
+  // Práce zapsaná přímo v zakázce, bez polohy (packages/core/orderWork.ts).
+  const [work, setWork] = useState<DayWorkRecordWithCategory[]>([]);
+  const [workTarget, setWorkTarget] = useState<DayWorkRecordWithCategory | 'new' | null>(null);
+  const [categories, setCategories] = useState<WorkCategory[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
 
   const load = useCallback(async () => {
     setDetail(await getOrderDetail(orderId, workerFilter));
     setPeople(await listPeople());
-    setDayOrder((await getSettings()).reportDayOrder);
+    const s = await getSettings();
+    setSettings(s);
+    setDayOrder(s.reportDayOrder);
+    setWork(await listOrderWork(orderId));
+    setCategories(await listCategories(true));
   }, [orderId, workerFilter]);
 
   // useCallback je NUTNÝ - bez něj se `load` spustí po každém překreslení (oprava 2).
@@ -282,6 +294,27 @@ export default function OrderDetailScreen() {
         )}
 
         <View style={styles.sectionRow}>
+          <Text style={styles.section}>PRÁCE BEZ POLOHY</Text>
+          <TouchableOpacity onPress={() => setWorkTarget('new')} hitSlop={8}>
+            <Text style={styles.link}>+ Přidat práci</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.tb}>
+          {work.length === 0 && <Text style={styles.emptyRow}>Nic zapsaného ručně v zakázce.</Text>}
+          {work.map((w, i) => (
+            <TouchableOpacity key={w.id} style={[styles.row, i === 0 && styles.rowFirst]} onPress={() => setWorkTarget(w)}>
+              <View style={styles.rn}>
+                <Text style={styles.rowText}>{czDate(w.date)}</Text>
+                <Text style={styles.rq}>
+                  {[w.categoryName, formatHodiny(w.quantity), w.workerId !== ME_ID ? people.find((p) => p.id === w.workerId)?.name : null, w.note.trim() || null, w.invoiceBatchId ? 'vyfakturováno' : null].filter(Boolean).join(' · ')}
+                </Text>
+              </View>
+              <Text style={styles.rv}>{formatKc(recordAmountKc(w))} ›</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <View style={styles.sectionRow}>
           <Text style={styles.section}>VÝDAJE</Text>
           <TouchableOpacity onPress={() => setExpenseOpen(true)} hitSlop={8}>
             <Text style={styles.link}>+ Přidat výdaj</Text>
@@ -497,6 +530,7 @@ export default function OrderDetailScreen() {
           </View>
         ))}
       </BottomSheetModal>
+      <OrderWorkSheet orderId={order.id} target={workTarget} categories={categories} people={people} settings={settings} onClose={() => setWorkTarget(null)} onSaved={load} />
       <PdfPreview
         html={preview?.html ?? null}
         title={preview?.kind === 'client' ? 'PRO ODBĚRATELE' : 'INTERNÍ PŘEHLED'}

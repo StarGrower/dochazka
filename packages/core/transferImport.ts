@@ -123,6 +123,7 @@ class Writer {
     const isNew = this.fresh.has(itemKey(e.table, r.uuid));
     const cols = new Map<string, BindValue>(this.values(e.table, r.data, ['uuid', 'updated_at']));
     for (const [c, table] of Object.entries(e.refs ?? {})) if (cols.has(c)) cols.set(c, this.ref(table, r.data[c]));
+    for (const [c, value] of Object.entries(e.added ?? {})) if (!cols.has(c)) cols.set(c, value);
     cols.set('updated_at', r.updatedAt);
     if (r.geo) for (const c of e.geo ?? []) cols.set(c, r.geo[c] ?? null);
 

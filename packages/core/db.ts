@@ -224,7 +224,7 @@ async function migrateAddCategoryKind(db: Database): Promise<void> {
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -236,6 +236,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 11) return 'dochazka-zaloha-pred-opravami-faktur.db';
   if (fromVersion === 12) return 'dochazka-zaloha-pred-prenosem.db';
   if (fromVersion === 13) return 'dochazka-zaloha-pred-zaznamem-zmen.db';
+  if (fromVersion === 14) return 'dochazka-zaloha-pred-upravami-1-5.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -316,6 +317,12 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
     await db.execAsync(CHANGE_LOG_TABLE_SQL);
     await db.execAsync(changeLogTriggersSql());
     await db.execAsync('PRAGMA user_version = 14');
+  }
+  if (version < 15) {
+    // Práce v zakázce bez polohy. Dosavadní zápisy bez místa zůstávají
+    // "podle pobytů dne" (0).
+    await addColumnIfMissing(db, 'day_work_records', 'no_location', 'INTEGER NOT NULL DEFAULT 0');
+    await db.execAsync('PRAGMA user_version = 15');
   }
 }
 
@@ -1345,6 +1352,7 @@ interface DayWorkRecordRow {
   time_from: string | null;
   time_to: string | null;
   note: string | null;
+  no_location: number;
   category_name: string;
   is_deleted: number;
   color: string;
@@ -1368,24 +1376,27 @@ function mapDayWorkRecord(row: DayWorkRecordRow): DayWorkRecordWithCategory {
     timeFrom: row.time_from ?? null,
     timeTo: row.time_to ?? null,
     note: row.note ?? '',
+    noLocation: row.no_location === 1,
     categoryName: row.category_name,
     categoryDeleted: row.is_deleted === 1,
     color: row.color,
   };
 }
 
+const RECORD_SELECT = `SELECT r.id, r.date, r.category_id, r.quantity, r.unit, r.rate_kc, r.surcharge_pct, r.source, r.place_id, r.order_id, r.invoice_batch_id,
+            r.worker_id, r.order_manual, r.time_from, r.time_to, r.note, r.no_location, c.name as category_name, c.is_deleted, c.color
+     FROM day_work_records r
+     JOIN work_categories c ON c.id = r.category_id`;
+
 export async function getDayRecords(date: string): Promise<DayWorkRecordWithCategory[]> {
   const db = await getDb();
-  const rows = await db.getAllAsync<DayWorkRecordRow>(
-    `SELECT r.id, r.date, r.category_id, r.quantity, r.unit, r.rate_kc, r.surcharge_pct, r.source, r.place_id, r.order_id, r.invoice_batch_id,
-            r.worker_id, r.order_manual, r.time_from, r.time_to, r.note, c.name as category_name, c.is_deleted, c.color
-     FROM day_work_records r
-     JOIN work_categories c ON c.id = r.category_id
-     WHERE r.date = ?
-     ORDER BY r.id`,
-    [date]
-  );
-  return rows.map(mapDayWorkRecord);
+  return (await db.getAllAsync<DayWorkRecordRow>(`${RECORD_SELECT} WHERE r.date = ? ORDER BY r.id`, [date])).map(mapDayWorkRecord);
+}
+
+// Práce přidaná v zakázkách bez polohy (orderWork.ts), nejnovější první.
+export async function listNoLocationRecords(): Promise<DayWorkRecordWithCategory[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<DayWorkRecordRow>(`${RECORD_SELECT} WHERE r.no_location = 1 ORDER BY r.date DESC, r.id DESC`)).map(mapDayWorkRecord);
 }
 
 // Sazbu a příplatek spočítá volající (lib/workCalc.ts -> priceForRecord)
@@ -1405,24 +1416,29 @@ export async function addDayRecord(record: {
   timeFrom?: string | null;
   timeTo?: string | null;
   note?: string; // poznámka jen pro zakázku záznamu (migrace v11)
+  noLocation?: boolean; // práce v zakázce bez polohy (migrace v15)
 }): Promise<number> {
   const db = await getDb();
   const result = await db.runAsync(
-    `INSERT INTO day_work_records (date, category_id, quantity, unit, rate_kc, surcharge_pct, source, trip_id, place_id, order_id, order_manual, worker_id, time_from, time_to, note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO day_work_records (date, category_id, quantity, unit, rate_kc, surcharge_pct, source, trip_id, place_id, order_id, order_manual, worker_id, time_from, time_to, note, no_location)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [record.date, record.categoryId, record.quantity, record.unit, record.rateKc, record.surchargePct, record.source, record.tripId ?? null, record.placeId ?? null,
-      record.orderId ?? null, record.orderId != null ? 1 : 0, record.workerId ?? 1, record.timeFrom ?? null, record.timeTo ?? null, record.note ?? '']
+      record.orderId ?? null, record.orderId != null ? 1 : 0, record.workerId ?? 1, record.timeFrom ?? null, record.timeTo ?? null, record.note ?? '', record.noLocation ? 1 : 0]
   );
   return result.lastInsertRowId;
 }
 
 export async function updateDayRecord(
   id: number,
-  fields: { categoryId?: number; quantity: number; unit: RateUnit; rateKc: number; surchargePct?: number; placeId?: number | null; workerId?: number; timeFrom?: string | null; timeTo?: string | null; note?: string }
+  fields: { date?: string; categoryId?: number; quantity: number; unit: RateUnit; rateKc: number; surchargePct?: number; placeId?: number | null; workerId?: number; timeFrom?: string | null; timeTo?: string | null; note?: string }
 ): Promise<void> {
   const db = await getDb();
   const sets = ['quantity = ?', 'unit = ?', 'rate_kc = ?'];
   const args: (string | number | null)[] = [fields.quantity, fields.unit, fields.rateKc];
+  if (fields.date !== undefined) {
+    sets.push('date = ?');
+    args.push(fields.date);
+  }
   if (fields.categoryId !== undefined) {
     sets.push('category_id = ?');
     args.push(fields.categoryId);
@@ -1434,6 +1450,7 @@ export async function updateDayRecord(
   if (fields.placeId !== undefined) {
     sets.push('place_id = ?');
     args.push(fields.placeId);
+    if (fields.placeId !== null) sets.push('no_location = 0'); // s místem už je to běžný zápis
   }
   if (fields.workerId !== undefined) {
     sets.push('worker_id = ?');
@@ -2373,11 +2390,12 @@ export async function listRoutePointsForTrips(tripIds: number[]): Promise<Map<nu
 // Jen MOJE zápisy - zápis kolegy na stejném místě neodškrtne můj pobyt.
 // Migrace v8: moje položka BEZ místa = práce dne je zapsaná -> všechny moje
 // pobyty dne se berou jako zapsané (jinak "Zapsat pobyt" / připomenutí
-// nabídly stejnou práci znovu = duplicita).
+// nabídly stejnou práci znovu = duplicita). Práce přidaná v zakázce bez
+// polohy (v15) s pobyty nesouvisí a žádný neodškrtne.
 export async function recordedPlacesForDate(date: string): Promise<Set<number>> {
   const db = await getDb();
   const rows = await db.getAllAsync<{ place_id: number | null }>(
-    'SELECT DISTINCT place_id FROM day_work_records WHERE date = ? AND worker_id = 1',
+    'SELECT DISTINCT place_id FROM day_work_records WHERE date = ? AND worker_id = 1 AND no_location = 0',
     [date]
   );
   const result = new Set(rows.filter((r) => r.place_id !== null).map((r) => r.place_id as number));

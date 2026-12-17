@@ -65,6 +65,7 @@ import {
 } from '@/lib/format';
 import { geocodeKey, nearLocalityLabel, resolveLocalities } from '@/lib/geocode';
 import { holidayName, isWeekend } from '@/lib/holidays';
+import { NO_LOCATION_LABEL } from '@/lib/orderWork';
 import { tripKm } from '@/lib/tripPlan';
 import { ME_ID, type AppSettings, type Order, type DayWorkRecordWithCategory, type Person, type Place, type RateUnit, type RoutePoint, type Trip, type VisitWithPlace, type WorkCategory } from '@/lib/types';
 import { defectWarningFor } from '@/lib/machines';
@@ -651,9 +652,11 @@ export default function DayDetailScreen() {
   // Položky seskupené podle místa - každá položka jen v JEDNÉ skupině:
   // s místem u něj; moje položka bez místa u jediného pracovního místa dne
   // (dopočteno, nic se nezapisuje); jinak "Podle mých pobytů".
-  const placeName = (id: number | null) => (id === null ? 'Podle mých pobytů' : (places.find((p) => p.id === id)?.name ?? 'Smazané místo'));
+  // Práce přidaná v zakázce bez polohy (v15) k pobytům nepatří: vlastní skupina.
+  const NO_LOCATION = -1;
+  const placeName = (id: number | null) => (id === NO_LOCATION ? 'Bez polohy' : id === null ? 'Podle mých pobytů' : (places.find((p) => p.id === id)?.name ?? 'Smazané místo'));
   const displayPlace = (r: DayWorkRecordWithCategory): number | null =>
-    r.placeId ?? (r.workerId === ME_ID && dayPlaceIds.length === 1 ? dayPlaceIds[0] : null);
+    r.noLocation ? NO_LOCATION : r.placeId ?? (r.workerId === ME_ID && dayPlaceIds.length === 1 ? dayPlaceIds[0] : null);
   const groupOrder: (number | null)[] = [];
   for (const r of records) if (!groupOrder.includes(displayPlace(r))) groupOrder.push(displayPlace(r));
   const showGroups = groupOrder.length > 1 || (groupOrder.length === 1 && groupOrder[0] !== null);
@@ -680,7 +683,7 @@ export default function DayDetailScreen() {
   const orderLabel = (orderId: number | null): string | null =>
     orderId !== null && orderId > 0 ? (allOrders.find((o) => o.id === orderId)?.name ?? null) : null;
   const recordOrderName = (r: DayWorkRecordWithCategory): string | null =>
-    r.invoiceBatchId !== null || r.orderManual ? orderLabel(r.orderId) : autoOrderName(r.placeId, r.workerId);
+    r.invoiceBatchId !== null || r.orderManual ? orderLabel(r.orderId) : r.noLocation ? null : autoOrderName(r.placeId, r.workerId);
   // Den rozdělený na víc zakázek -> u záznamu jde i poznámka jen pro jeho zakázku.
   const splitDay = new Set(records.map(recordOrderName).filter((n): n is string => !!n)).size > 1;
   const tripOrderName = (t: Trip): string | null => {
@@ -872,8 +875,9 @@ export default function DayDetailScreen() {
                   {formatQuantity(item.quantity, item.unit)} · {formatNumberCs(item.rateKc)} {UNIT_RATE_LABEL[item.unit]}
                   {item.surchargePct > 0 ? ` · +${formatNumberCs(item.surchargePct)} %` : ''}
                   {item.timeFrom && item.timeTo ? ` · ${item.timeFrom}–${item.timeTo}` : ''}
-                  {item.placeId === null && showGroups && displayPlace(item) !== null ? ' · místo podle pobytu' : ''}
+                  {item.placeId === null && !item.noLocation && showGroups && displayPlace(item) !== null ? ' · místo podle pobytu' : ''}
                 </Text>
+                {item.noLocation && <Text style={styles.noOrderTag}>{NO_LOCATION_LABEL}</Text>}
                 {recordOrderName(item) ? (
                   <Text style={styles.orderTag} numberOfLines={1}>
                     {recordOrderName(item)}
