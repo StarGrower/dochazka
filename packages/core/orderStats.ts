@@ -66,7 +66,7 @@ export interface OrderStats {
   fuelLiters: number;
   resultKc: number;
   kcPerHour: number | null;
-  people: { name: string; hours: number }[];
+  people: { id: number; name: string; hours: number }[];
   // hours = součet hodinových zápisů dne (všechny práce a lidé), items =
   // rozpis po druzích práce (pro PDF, když je jich víc než jeden), note =
   // poznámka ke dni + poznámky záznamů téhle zakázky (každá na řádek).
@@ -163,7 +163,7 @@ export function computeOrderStats(input: OrderStatsInput): OrderStats {
     fuelLiters: input.fuelLiters,
     resultKc,
     kcPerHour: hours > 0 ? resultKc / hours : null,
-    people: [...byPerson.entries()].map(([id, h]) => ({ name: input.people.get(id) ?? 'Neznámý', hours: h })).sort((a, b) => b.hours - a.hours),
+    people: [...byPerson.entries()].map(([id, h]) => ({ id, name: input.people.get(id) ?? 'Neznámý', hours: h })).sort((a, b) => b.hours - a.hours),
     days: [...byDay.entries()]
       .map(([date, amountKc]) => ({
         date,

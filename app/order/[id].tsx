@@ -19,6 +19,7 @@ import ToggleRow from '@/components/ToggleRow';
 import { getSettings, listCategories, updateSettings } from '@/lib/db';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from '@/lib/format';
 import { syncInvoiceReminders } from '@/lib/invoiceReminders';
+import { ITEM_EXPENSES, ITEM_FUEL, ITEM_KM, itemOfCategory, itemOfPerson } from '@/lib/orderItems';
 import { EXPENSE_LABEL, orderReportHtml, orderReportXlsx, type OrderReportKind } from '@/lib/orderReport';
 import {
   addExpense,
@@ -101,6 +102,9 @@ export default function OrderDetailScreen() {
   // Pevná cena se fakturuje za celou zakázku, ne po pracovnících.
   const invoiceBlocked = workerFilter !== null && order.priceMode === 'fixed';
   const workerName = workerFilter !== null ? people.find((p) => p.id === workerFilter)?.name : null;
+
+  // Rozklik řádku až k záznamům; filtr osob platí i tam.
+  const openItem = (item: string) => router.push(`/order/item?id=${order.id}&item=${item}${workerFilter !== null ? `&worker=${workerFilter}` : ''}`);
 
   const saveExpense = async () => {
     const amountKc = Number(expense.amount.replace(',', '.').replace(/\s/g, ''));
@@ -228,24 +232,24 @@ export default function OrderDetailScreen() {
         <Text style={styles.section}>K FAKTURACI</Text>
         <View style={styles.tb}>
           {stats.lines.map((l, i) => (
-            <View key={l.categoryId} style={[styles.row, i === 0 && styles.rowFirst]}>
+            <TouchableOpacity key={l.categoryId} style={[styles.row, styles.open, i === 0 && styles.rowFirst]} onPress={() => openItem(itemOfCategory(l.categoryId))}>
               <View style={styles.rn}>
                 <View style={[styles.sw, { backgroundColor: l.color }]} />
                 <Text style={styles.rowText}>{l.name}</Text>
                 <Text style={styles.rq}>{l.quantityLabel}</Text>
               </View>
-              <Text style={styles.rv}>{formatKc(l.amountKc)}</Text>
-            </View>
+              <Text style={styles.rv}>{formatKc(l.amountKc)} ›</Text>
+            </TouchableOpacity>
           ))}
           {stats.km > 0 && (
-            <View style={[styles.row, stats.lines.length === 0 && styles.rowFirst]}>
+            <TouchableOpacity style={[styles.row, styles.open, stats.lines.length === 0 && styles.rowFirst]} onPress={() => openItem(ITEM_KM)}>
               <View style={styles.rn}>
                 <View style={[styles.sw, { backgroundColor: colors.textMuted }]} />
                 <Text style={styles.rowText}>Kilometry</Text>
                 <Text style={styles.rq}>{formatNumberCs(Math.round(stats.km))} km</Text>
               </View>
-              <Text style={styles.rv}>{formatKc(stats.kmAmountKc)}</Text>
-            </View>
+              <Text style={styles.rv}>{formatKc(stats.kmAmountKc)} ›</Text>
+            </TouchableOpacity>
           )}
           {stats.lines.length === 0 && stats.km === 0 && <Text style={styles.emptyRow}>Zatím žádné zápisy na místech zakázky.</Text>}
           <View style={styles.row}>
@@ -256,20 +260,20 @@ export default function OrderDetailScreen() {
 
         <Text style={styles.section}>NÁKLADY A VÝSLEDEK</Text>
         <View style={styles.tb}>
-          <View style={[styles.row, styles.rowFirst]}>
+          <TouchableOpacity style={[styles.row, styles.open, styles.rowFirst]} onPress={() => openItem(ITEM_FUEL)}>
             <View style={styles.rn}>
               <Text style={styles.rowText}>Palivo</Text>
               <Text style={styles.rq}>{formatNumberCs(Math.round(stats.fuelLiters))} l</Text>
             </View>
-            <Text style={styles.rv}>{formatKc(-stats.fuelCostKc)}</Text>
-          </View>
-          <View style={styles.row}>
+            <Text style={styles.rv}>{formatKc(-stats.fuelCostKc)} ›</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.row, styles.open]} onPress={() => openItem(ITEM_EXPENSES)}>
             <View style={styles.rn}>
               <Text style={styles.rowText}>Výdaje</Text>
               <Text style={styles.rq}>{stats.expensesByCategory.map((e) => EXPENSE_LABEL[e.category].toLowerCase()).join(', ')}</Text>
             </View>
-            <Text style={styles.rv}>{formatKc(-stats.expensesKc)}</Text>
-          </View>
+            <Text style={styles.rv}>{formatKc(-stats.expensesKc)} ›</Text>
+          </TouchableOpacity>
           <View style={styles.row}>
             <View style={styles.rn}>
               <Text style={[styles.rowText, styles.tot]}>Výsledek</Text>
@@ -284,10 +288,10 @@ export default function OrderDetailScreen() {
             <Text style={styles.section}>LIDÉ</Text>
             <View style={styles.tb}>
               {stats.people.map((p, i) => (
-                <View key={p.name} style={[styles.row, i === 0 && styles.rowFirst]}>
+                <TouchableOpacity key={p.id} style={[styles.row, styles.open, i === 0 && styles.rowFirst]} onPress={() => openItem(itemOfPerson(p.id))}>
                   <Text style={styles.rowText}>{p.name}</Text>
-                  <Text style={styles.rv}>{formatHodiny(p.hours)}</Text>
-                </View>
+                  <Text style={styles.rv}>{formatHodiny(p.hours)} ›</Text>
+                </TouchableOpacity>
               ))}
             </View>
           </>
@@ -583,6 +587,7 @@ const styles = StyleSheet.create({
   tb: { backgroundColor: colors.card, borderRadius: radii.card, paddingVertical: 2, paddingHorizontal: 12 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 34, borderTopWidth: 1, borderTopColor: colors.border, gap: 8 },
   rowFirst: { borderTopWidth: 0 },
+  open: { minHeight: MIN_TOUCH },
   rn: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, flexWrap: 'wrap' },
   sw: { width: 9, height: 9, borderRadius: 2 },
   rowText: { color: colors.text, fontFamily: fonts.body, fontSize: fs(14) },

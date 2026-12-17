@@ -8,11 +8,12 @@ import { BUDGET_WARN_PCT } from '../../../packages/core/orderStats';
 import { listOrderSummaries, type OrderSummary } from '../../../packages/core/orders';
 import type { OrderStatus } from '../../../packages/core/types';
 import { Select } from '../fields';
-import { Stat } from '../ui';
+import { mainScroll, Stat, type DayFocus } from '../ui';
 import Clients from './Clients';
 import OrderAssign from './OrderAssign';
 import OrderDetailView from './OrderDetail';
 import OrderEdit from './OrderEdit';
+import OrderItemView from './OrderItem';
 
 export const ORDER_STATUS: Record<OrderStatus, string> = { preparing: 'Připravuje se', running: 'Běží', done: 'Dokončeno – k fakturaci', invoiced: 'Vyfakturováno', paid: 'Zaplaceno' };
 export const StatusBadge = ({ status }: { status: OrderStatus }) => <span className={`badge ${status}`}>{ORDER_STATUS[status]}</span>;
@@ -29,9 +30,19 @@ function match(i: OrderSummary, filter: Filter): boolean {
   return true;
 }
 
-export type OrderView = { kind: 'list' | 'clients' } | { kind: 'detail' | 'assign'; id: number };
+// U zakázky se drží i filtr osob a rolování, ať se „Zpět“ vrátí na stejné místo.
+export type OrderView = { kind: 'list' | 'clients' } | OrderPlace;
+export interface OrderPlace {
+  kind: 'detail' | 'assign' | 'item';
+  id: number;
+  worker?: number | null;
+  item?: string; // rozkliknutá položka
+  scroll?: number; // v zakázce
+  days?: number; // v seznamu Po dnech
+  itemScroll?: number; // v položce
+}
 
-export default function Orders({ view, onView, onDay, onInvoice, onReport, onError }: { view: OrderView; onView(v: OrderView): void; onDay(date: string): void; onInvoice(orderId: number): void; onReport(orderId: number): void; onError(e: unknown): void }) {
+export default function Orders({ view, onView, onDay, onInvoice, onReport, onError }: { view: OrderView; onView(v: OrderView): void; onDay(date: string, focus: DayFocus | null): void; onInvoice(orderId: number): void; onReport(orderId: number): void; onError(e: unknown): void }) {
   const [items, setItems] = useState<OrderSummary[] | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('unbilled');
@@ -47,9 +58,16 @@ export default function Orders({ view, onView, onDay, onInvoice, onReport, onErr
   );
 
   if (view.kind === 'clients') return <Clients onBack={() => onView({ kind: 'list' })} onError={onError} />;
-  if (view.kind === 'assign') return <OrderAssign orderId={view.id} onDone={() => onView({ kind: 'detail', id: view.id })} onError={onError} />;
-  if (view.kind === 'detail') {
-    return <OrderDetailView orderId={view.id} onBack={() => onView({ kind: 'list' })} onAssign={() => onView({ kind: 'assign', id: view.id })} onDay={onDay} onInvoice={() => onInvoice(view.id)} onReport={() => onReport(view.id)} onError={onError} />;
+  if (view.kind === 'assign') return <OrderAssign orderId={view.id} onDone={() => onView({ ...view, kind: 'detail' })} onError={onError} />;
+  if (view.kind === 'item' && view.item) {
+    return (
+      <OrderItemView key={view.item} orderId={view.id} item={view.item} worker={view.worker ?? null} scroll={view.itemScroll ?? 0} onWorker={(worker) => onView({ ...view, worker })} onBack={() => onView({ ...view, kind: 'detail' })}
+        onDay={(date, focus) => { onView({ ...view, itemScroll: mainScroll() }); onDay(date, focus); }} onError={onError} />
+    );
+  }
+  if (view.kind === 'detail' || view.kind === 'item') {
+    const here = (): OrderPlace => ({ ...view, kind: 'detail', scroll: mainScroll(), days: document.querySelector('.dayscroll')?.scrollTop ?? 0 });
+    return <OrderDetailView orderId={view.id} worker={view.worker ?? null} scroll={view.scroll ?? 0} dayScroll={view.days ?? 0} onWorker={(worker) => onView({ ...view, worker })} onItem={(item) => onView({ ...here(), kind: 'item', item, itemScroll: 0 })} onBack={() => onView({ kind: 'list' })} onAssign={() => onView({ ...here(), kind: 'assign' })} onDay={(date) => { onView(here()); onDay(date, null); }} onInvoice={() => onInvoice(view.id)} onReport={() => onReport(view.id)} onError={onError} />;
   }
   const sum = (f: (i: OrderSummary) => number) => (items ?? []).reduce((s, i) => s + f(i), 0);
   return (

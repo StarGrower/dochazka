@@ -20,7 +20,7 @@ import DayMap from '../DayMap';
 import { loadDay, type DayData } from '../dayData';
 import { NumberField, Select, type Option } from '../fields';
 import type { Profile } from '../profiles';
-import { hhmm, Icon, isTyping, message, shiftDay } from '../ui';
+import { type DayFocus, hhmm, Icon, isTyping, message, shiftDay } from '../ui';
 
 const isHome = (v: VisitWithPlace) => v.placeIsHome || v.placeIsPrivate;
 const id = (v: number | null) => (v === null ? '' : String(v));
@@ -37,12 +37,14 @@ interface Props {
   date: string;
   profile: Profile;
   onDate(d: string): void;
+  backLabel: string;
+  focus: DayFocus | null; // záznam nebo jízda, kvůli které se sem přišlo
   onBack(): void;
   onError(e: unknown): void;
   onUnsaved(u: Unsaved | null): void;
 }
 
-export default function Day({ date, profile, onDate, onBack, onError, onUnsaved }: Props) {
+export default function Day({ date, profile, focus, backLabel, onDate, onBack, onError, onUnsaved }: Props) {
   const [day, setDay] = useState<DayData | null>(null);
   const [draft, setDraft] = useState<DayDraft | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set()); // rozbalené zápisy a přejezdy
@@ -106,6 +108,12 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
+
+  // Odkud se přišlo: záznam nebo jízda se zvýrazní a odroluje na oči.
+  const marked = focus && focus.date === date ? focus : null;
+  useEffect(() => {
+    if (day?.date === date) document.querySelector('.mark')?.scrollIntoView({ block: 'center' });
+  }, [day, date]);
 
   // --- úpravy rozdělaného dne ---
 
@@ -216,7 +224,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
       // smazaná práce bez ceníku - cena se ukáže po uložení
     }
     return (
-      <div className="rec" key={r.key}>
+      <div className={`rec ${r.original && r.original.id === marked?.recordId ? 'mark' : ''}`} key={r.key}>
         <label className="f">Práce <Select label="Práce" value={String(r.categoryId)} disabled={billed} options={categoryOptions(r.categoryId)} onChange={(v) => {
           const c = categories.find((x) => x.id === Number(v))!;
           setRecord(r.key, { categoryId: c.id, ...(r.original ? {} : { unit: r.quantity === null ? c.defaultUnit : r.unit }) });
@@ -285,7 +293,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
     const key = `t${o.id}`;
     if (t.deleted) return <div className="trip" key={key}><i /><s>{text}</s><button className="link" style={{ flex: 'none' }} onClick={() => setTrip(o.id, { deleted: false })}>Vrátit</button></div>;
     return (
-      <div className={`trip ${open.has(key) ? 'open' : ''}`} key={key}>
+      <div className={`trip ${open.has(key) ? 'open' : ''} ${o.id === marked?.tripId ? 'mark' : ''}`} key={key}>
         <i />
         <div style={{ flex: 1 }}>
           <button aria-expanded={open.has(key)} title="Upravit přejezd" onClick={() => toggle(key)}>{text}</button>
@@ -359,7 +367,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
           <button className="btn sq" aria-label="Další den" onClick={() => onDate(shiftDay(date, 1))}><Icon name="vpravo" size={18} /></button>
         </div>
         <div className="row">
-          {!changed && <button className="btn" onClick={onBack}>Zpět na přehled</button>}
+          {!changed && <button className="btn" onClick={onBack}>{backLabel}</button>}
           {changed && <button className="btn" disabled={saving} onClick={() => show(day)}>Vrátit změny</button>}
           <button className="btn p" disabled={!changed || saving} title="Ctrl+S" onClick={() => void save()}>{saving ? 'Ukládám…' : 'Uložit'}</button>
         </div>
@@ -368,7 +376,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
       {warning && <div className="notice bad" role="status" style={{ whiteSpace: 'pre-line' }}>Pozor, nevyřešená závada. {warning}</div>}
 
       <section className="columns">
-        <div style={{ flex: '5 1 0', minWidth: 0 }}><DayMap day={day} stays={stays} numbers={numbers} /></div>
+        <div style={{ flex: '5 1 0', minWidth: 0 }}><DayMap day={day} stays={stays} numbers={numbers} selected={marked?.tripId ?? null} /></div>
         <div className="stack" style={{ flex: '4 1 0', minWidth: 440 }}>
           {body}
           {stays.length === 0 && rest.length === 0 && <div className="muted">Tenhle den je prázdný.</div>}

@@ -470,6 +470,7 @@ export interface OrderDetail {
   stats: OrderStats;
   expenses: OrderExpense[];
   batches: InvoiceBatch[];
+  fuelParts: FuelPart[];
   firstDate: string | null;
   lastDate: string | null;
 }
@@ -501,17 +502,106 @@ export async function deletePerson(id: number): Promise<void> {
 }
 
 // Výchozí vozidlo pro km bez vozidla: stroj s výchozí jednotkou Kč/km.
-export async function kmRates(): Promise<{ byId: Map<number, number>; defaultRate: number }> {
+export async function kmRates(): Promise<{ byId: Map<number, number>; defaultRate: number; defaultName: string | null }> {
   const categories = await listCategories(true);
   const byId = new Map(categories.map((c) => [c.id, c.rates.km]));
   const def = categories.find((c) => !c.isDeleted && c.defaultUnit === 'km') ?? categories.find((c) => !c.isDeleted && c.rates.km > 0);
-  return { byId, defaultRate: def?.rates.km ?? 0 };
+  return { byId, defaultRate: def?.rates.km ?? 0, defaultName: def?.name ?? null };
 }
 
-// Palivo zakázky (etapa 6 doplní rozpočítání podle Mth) - zde nula.
-export let orderFuelCost: (orderId: number, eff: EffectiveOrders) => Promise<{ kc: number; liters: number }> = async () => ({ kc: 0, liters: 0 });
+// Palivo zakázky po strojích (doplní machines.ts): průměr stroje × práce na zakázce.
+export interface FuelPart {
+  categoryId: number;
+  name: string;
+  unit: 'h' | 'km';
+  onOrder: number; // hodiny / km na zakázce
+  totalUsage: number; // hodiny / km stroje celkem
+  totalKc: number; // všechna tankování stroje
+  kc: number;
+  liters: number;
+}
+export let orderFuelCost: (orderId: number, eff: EffectiveOrders, workerId: number | null) => Promise<FuelPart[]> = async () => [];
 export function setOrderFuelCostProvider(fn: typeof orderFuelCost): void {
   orderFuelCost = fn;
+}
+
+// Zápisy a jízdy, ze kterých se zakázka počítá. Jediné místo pro detail
+// zakázky i rozklik položek (orderItems.ts), ať součty vždy sedí.
+export interface OrderRecordRow {
+  id: number;
+  categoryId: number;
+  categoryName: string;
+  color: string;
+  unit: 'hour' | 'day' | 'km';
+  quantity: number;
+  rateKc: number;
+  surchargePct: number;
+  date: string;
+  workerId: number;
+  invoiceBatchId: number | null;
+  note: string;
+  timeFrom: string | null;
+  timeTo: string | null;
+  placeId: number | null;
+  noLocation: boolean;
+  orderManual: boolean;
+}
+
+export async function orderRecords(orderId: number, workerId: number | null, eff: EffectiveOrders): Promise<OrderRecordRow[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<Omit<OrderRecordRow, 'noLocation' | 'orderManual'> & { noLocation: number; orderManual: number }>(
+    `SELECT r.id, r.category_id as categoryId, c.name as categoryName, c.color, r.unit, r.quantity, r.rate_kc as rateKc, r.surcharge_pct as surchargePct,
+       r.date, r.worker_id as workerId, r.invoice_batch_id as invoiceBatchId, r.note, r.time_from as timeFrom, r.time_to as timeTo,
+       r.place_id as placeId, r.no_location as noLocation, r.order_manual as orderManual
+     FROM day_work_records r JOIN work_categories c ON c.id = r.category_id ${workerId !== null ? 'WHERE r.worker_id = ?' : ''} ORDER BY r.date, r.id`,
+    workerId !== null ? [workerId] : []
+  );
+  return rows
+    .filter((r) => eff.records.get(r.id) === orderId)
+    .sort((a, b) => a.date.localeCompare(b.date) || compareStart(a.timeFrom, b.timeFrom)) // rozpis dne podle začátku
+    .map((r) => ({ ...r, noLocation: r.noLocation === 1, orderManual: r.orderManual === 1 }));
+}
+
+export interface OrderTripRow {
+  id: number;
+  startAt: string;
+  endAt: string;
+  fromPlaceId: number | null;
+  toPlaceId: number | null;
+  driverId: number;
+  vehicleName: string | null; // null = výchozí sazba, žádné vozidlo s Kč/km
+  km: number;
+  rateKc: number;
+  isEstimate: boolean;
+  orderManual: boolean;
+  invoiceBatchId: number | null;
+}
+
+// Přejezdy bez km v Práci a strojích (jinak by se počítaly dvakrát).
+export async function orderTrips(orderId: number, workerId: number | null, eff: EffectiveOrders): Promise<OrderTripRow[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number; start_at: string; end_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null;
+    vehicle_name: string | null; invoice_batch_id: number | null; from_place_id: number | null; to_place_id: number | null; driver_id: number | null; is_estimate: number; order_manual: number;
+  }>(
+    `SELECT t.id, t.start_at, t.end_at, t.distance_m, t.road_distance_m, t.km_override, t.vehicle_category_id, c.name as vehicle_name, t.invoice_batch_id,
+       t.from_place_id, t.to_place_id, t.driver_id, t.is_estimate, t.order_manual
+     FROM trips t LEFT JOIN work_categories c ON c.id = t.vehicle_category_id
+     WHERE t.is_deleted = 0 ${workerId !== null ? 'AND t.driver_id = ?' : ''}
+       AND (t.work_record_id IS NULL OR NOT EXISTS (SELECT 1 FROM day_work_records r WHERE r.id = t.work_record_id))
+     ORDER BY t.start_at, t.id`,
+    workerId !== null ? [workerId] : []
+  );
+  const rates = await kmRates();
+  return rows
+    .filter((t) => eff.trips.get(t.id) === orderId)
+    .map((t) => ({
+      id: t.id, startAt: t.start_at, endAt: t.end_at, fromPlaceId: t.from_place_id, toPlaceId: t.to_place_id, driverId: t.driver_id ?? ME_ID,
+      vehicleName: t.vehicle_name ?? rates.defaultName,
+      km: tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }),
+      rateKc: (t.vehicle_category_id !== null ? rates.byId.get(t.vehicle_category_id) : undefined) ?? rates.defaultRate,
+      isEstimate: t.is_estimate === 1 && t.km_override === null, orderManual: t.order_manual === 1, invoiceBatchId: t.invoice_batch_id,
+    }));
 }
 
 // workerId: přehled jen pro jednoho pracovníka (podklad, export); bez
@@ -519,35 +609,15 @@ export function setOrderFuelCostProvider(fn: typeof orderFuelCost): void {
 export async function getOrderDetail(orderId: number, workerId: number | null = null, effIn?: EffectiveOrders): Promise<OrderDetail | null> {
   const order = await getOrder(orderId);
   if (!order) return null;
-  const db = await getDb();
   const eff = effIn ?? (await effectiveOrders());
-  const records = (await db.getAllAsync<{
-    category_id: number; category_name: string; color: string; unit: 'hour' | 'day' | 'km'; quantity: number; rate_kc: number;
-    id: number; surcharge_pct: number; date: string; worker_id: number; invoice_batch_id: number | null; note: string; time_from: string | null;
-  }>(
-    `SELECT r.id, r.category_id, c.name as category_name, c.color, r.unit, r.quantity, r.rate_kc, r.surcharge_pct, r.date, r.worker_id, r.invoice_batch_id, r.note, r.time_from
-     FROM day_work_records r JOIN work_categories c ON c.id = r.category_id ${workerId !== null ? 'WHERE r.worker_id = ?' : ''} ORDER BY r.date, r.id`,
-    workerId !== null ? [workerId] : []
-  ))
-    .filter((r) => eff.records.get(r.id) === orderId)
-    .sort((a, b) => a.date.localeCompare(b.date) || compareStart(a.time_from, b.time_from)); // rozpis dne podle začátku
-  // Přejezdy bez km v Práci a strojích (jinak by se počítaly dvakrát).
-  const trips = (await db.getAllAsync<{
-    id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null;
-    invoice_batch_id: number | null;
-  }>(
-    `SELECT t.id, t.start_at, t.distance_m, t.road_distance_m, t.km_override, t.vehicle_category_id, t.invoice_batch_id FROM trips t
-     WHERE t.is_deleted = 0 ${workerId !== null ? 'AND t.driver_id = ?' : ''}
-       AND (t.work_record_id IS NULL OR NOT EXISTS (SELECT 1 FROM day_work_records r WHERE r.id = t.work_record_id))`,
-    workerId !== null ? [workerId] : []
-  )).filter((t) => eff.trips.get(t.id) === orderId);
-  const rates = await kmRates();
-  const dates = [...records.map((r) => r.date), ...trips.map((t) => toIsoDate(new Date(t.start_at)))].sort();
-  const [allExpenses, batches, people, fuel, dayNotes] = await Promise.all([
+  const records = await orderRecords(orderId, workerId, eff);
+  const trips = await orderTrips(orderId, workerId, eff);
+  const dates = [...records.map((r) => r.date), ...trips.map((t) => toIsoDate(new Date(t.startAt)))].sort();
+  const [allExpenses, batches, people, fuelParts, dayNotes] = await Promise.all([
     listExpenses(orderId),
     listInvoiceBatches(orderId),
     listPeople(true),
-    orderFuelCost(orderId, eff),
+    orderFuelCost(orderId, eff, workerId),
     dates.length > 0 ? getDayNotesBetween(dates[0], dates[dates.length - 1]) : Promise.resolve(new Map<string, string>()),
   ]);
   const expenses = workerId === null ? allExpenses : [];
@@ -555,20 +625,12 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
     priceMode: order.priceMode,
     fixedPriceKc: order.fixedPriceKc,
     budgetKc: order.budgetKc,
-    records: records.map((r) => ({
-      categoryId: r.category_id, categoryName: r.category_name, color: r.color, unit: r.unit, quantity: r.quantity, rateKc: r.rate_kc,
-      surchargePct: r.surcharge_pct, date: r.date, workerId: r.worker_id, invoiceBatchId: r.invoice_batch_id, note: r.note,
-    })),
-    trips: trips.map((t) => ({
-      km: tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }),
-      rateKc: (t.vehicle_category_id !== null ? rates.byId.get(t.vehicle_category_id) : undefined) ?? rates.defaultRate,
-      date: toIsoDate(new Date(t.start_at)),
-      invoiceBatchId: t.invoice_batch_id,
-    })),
+    records,
+    trips: trips.map((t) => ({ km: t.km, rateKc: t.rateKc, date: toIsoDate(new Date(t.startAt)), invoiceBatchId: t.invoiceBatchId })),
     dayNotes,
     expenses: expenses.map((e) => ({ amountKc: e.amountKc, category: e.category, date: e.date })),
-    fuelCostKc: fuel.kc,
-    fuelLiters: fuel.liters,
+    fuelCostKc: fuelParts.reduce((sum, p) => sum + p.kc, 0),
+    fuelLiters: fuelParts.reduce((sum, p) => sum + p.liters, 0),
     invoicedKc: batches.reduce((s, b) => s + b.totalKc, 0),
     people: new Map(people.map((p) => [p.id, p.name])),
   });
@@ -576,7 +638,7 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
   if (workerId === null) {
     for (const c of await pendingCarries(orderId)) stats.unbilledKc += Math.round(c.hours * c.rateKc * 100) / 100;
   }
-  return { order, stats, expenses, batches, firstDate: dates[0] ?? null, lastDate: dates[dates.length - 1] ?? null };
+  return { order, stats, expenses, batches, fuelParts, firstDate: dates[0] ?? null, lastDate: dates[dates.length - 1] ?? null };
 }
 
 // Období zakázky pro zobrazení i exporty: od nejstaršího do nejnovějšího

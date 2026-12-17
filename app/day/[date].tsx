@@ -123,10 +123,13 @@ function stayTimeLabel(stay: TimelineStay<VisitWithPlace>): string {
   return `${from}–${to}`;
 }
 
+type ListRow = { kind: 'group'; key: string; title: string; kc: number } | { kind: 'record'; key: string; record: DayWorkRecordWithCategory };
+
 export default function DayDetailScreen() {
   // `add=1` - otevřeno z "+ ZAPSAT DNEŠEK" (kalendář): rovnou nabídnout přidání.
   // `stay=<placeId>` - "Upravit v aplikaci" z připomenutí: otevřít okno Zapsat pobyt.
-  const { date, add, stay } = useLocalSearchParams<{ date: string; add?: string; stay?: string }>();
+  // `record=<id>` / `trip=<id>` - rozklik ze zakázky: záznam nebo jízdu zvýraznit.
+  const { date, add, stay, record: markedRecord, trip: markedTrip } = useLocalSearchParams<{ date: string; add?: string; stay?: string; record?: string; trip?: string }>();
 
   const [records, setRecords] = useState<DayWorkRecordWithCategory[]>([]);
   const [note, setNote] = useState('');
@@ -145,7 +148,9 @@ export default function DayDetailScreen() {
   const [localities, setLocalities] = useState<Map<string, string>>(new Map());
   const [trips, setTrips] = useState<TripWithState[]>([]);
   const [tripPoints, setTripPoints] = useState<Map<number, RoutePoint[]>>(new Map());
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(markedTrip ? `trip-${markedTrip}` : null);
+  const list = useRef<FlatList<ListRow>>(null);
+  const scrolledToRecord = useRef(false);
   const [tripEditTarget, setTripEditTarget] = useState<Trip | null>(null);
   const [recordedPlaces, setRecordedPlaces] = useState<Set<number>>(new Set());
   const [staySheetTarget, setStaySheetTarget] = useState<StaySheetTarget | null>(null);
@@ -660,7 +665,6 @@ export default function DayDetailScreen() {
   const groupOrder: (number | null)[] = [];
   for (const r of records) if (!groupOrder.includes(displayPlace(r))) groupOrder.push(displayPlace(r));
   const showGroups = groupOrder.length > 1 || (groupOrder.length === 1 && groupOrder[0] !== null);
-  type ListRow = { kind: 'group'; key: string; title: string; kc: number } | { kind: 'record'; key: string; record: DayWorkRecordWithCategory };
   const listRows: ListRow[] = showGroups
     ? groupOrder.flatMap((pid) => {
         const items = records.filter((r) => displayPlace(r) === pid);
@@ -742,7 +746,16 @@ export default function DayDetailScreen() {
       )}
 
       <FlatList
+        ref={list}
         data={listRows}
+        // Na zvýrazněný záznam odrolovat jednou, až je seznam vykreslený.
+        onContentSizeChange={() => {
+          const index = listRows.findIndex((r) => r.key === markedRecord);
+          if (index < 0 || scrolledToRecord.current) return;
+          scrolledToRecord.current = true;
+          setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 300);
+        }}
+        onScrollToIndexFailed={() => list.current?.scrollToEnd({ animated: true })}
         keyExtractor={(r) => r.key}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
@@ -863,7 +876,7 @@ export default function DayDetailScreen() {
           const item = row.record;
           const worker = item.workerId !== ME_ID ? (people.find((p) => p.id === item.workerId)?.name ?? 'kolega') : null;
           return (
-            <TouchableOpacity style={styles.row} onPress={() => setSheetMode({ kind: 'edit', record: item })}>
+            <TouchableOpacity style={[styles.row, String(item.id) === markedRecord && styles.rowMarked]} onPress={() => setSheetMode({ kind: 'edit', record: item })}>
               <View style={[styles.colorSwatch, { backgroundColor: item.color }]} />
               <View style={styles.rowMain}>
                 <Text style={styles.rowName}>
@@ -1150,7 +1163,8 @@ const styles = StyleSheet.create({
   travelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 17, paddingRight: 8, minHeight: 36, marginBottom: 4 },
   travelLine: { width: 2, height: 16, backgroundColor: colors.accent, borderStyle: 'dashed', borderWidth: 1, borderColor: colors.accent },
   travelText: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12), flex: 1 },
-  travelRowSelected: { backgroundColor: colors.card, borderRadius: radii.card },
+  travelRowSelected: { backgroundColor: colors.card, borderRadius: radii.card, borderWidth: 1, borderColor: colors.accent },
+  rowMarked: { borderWidth: 2, borderColor: colors.accent },
   travelLinePrivate: { backgroundColor: colors.textMuted, borderColor: colors.textMuted },
   visitRowSelected: { borderWidth: 1, borderColor: colors.accent },
   visitRight: { alignItems: 'flex-end', gap: 6 },

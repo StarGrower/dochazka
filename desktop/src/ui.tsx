@@ -1,6 +1,6 @@
 // Drobnosti společné pro obrazovky: ikony a logo z předlohy, texty.
 
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
 const PATHS: Record<string, ReactNode> = {
   prehled: <><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M3 9h18M8 2v4M16 2v4" /></>,
@@ -69,3 +69,25 @@ export const isLocked = () => document.querySelector('.lock') !== null;
 
 // Šipky, Enter a Esc nesmí zabrat, když se píše nebo je appka zamčená.
 export const isTyping = (e: KeyboardEvent) => isLocked() || e.ctrlKey || e.altKey || e.metaKey || (e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+
+// --- návrat na stejné místo ---
+
+// Co v detailu dne zvýraznit, když se tam jde z položky zakázky.
+export interface DayFocus {
+  date: string;
+  recordId?: number;
+  tripId?: number;
+}
+
+const main = () => document.querySelector('.main');
+export const mainScroll = () => main()?.scrollTop ?? 0;
+
+// Po prvním načtení obrazovky ji odroluje tam, kde byla.
+export function useKeepScroll(ready: boolean, top: number): void {
+  const done = useRef(false);
+  useLayoutEffect(() => {
+    if (!ready || done.current) return;
+    done.current = true;
+    main()?.scrollTo(0, top);
+  }, [ready, top]);
+}

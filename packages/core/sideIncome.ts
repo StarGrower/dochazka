@@ -6,7 +6,7 @@
 // Hranici pro osvobození určuje zákon a mění se, proto je nastavitelná.
 
 import { getDb, getSettings } from './db';
-import { formatKc, toIsoDate } from './format';
+import { formatKcExact, toIsoDate } from './format';
 import { documentHtml, esc, LOGO_SVG } from './report';
 import type { AppSettings } from './types';
 
@@ -64,11 +64,7 @@ export async function deleteSideIncome(id: number): Promise<void> {
 }
 
 // "24 500 Kč", haléře jen když nějaké jsou.
-export function incomeKc(n: number): string {
-  const total = Math.round(n * 100);
-  const rest = total % 100;
-  return rest === 0 ? formatKc(total / 100) : formatKc(Math.trunc(total / 100)).replace(' Kč', `,${String(rest).padStart(2, '0')} Kč`);
-}
+export const incomeKc = formatKcExact;
 
 // --- hranice ---
 

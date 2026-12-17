@@ -156,6 +156,14 @@ details summary { cursor: pointer; font-weight: 600; }
 .lines td { padding: 9px 0; border-top: 1px solid #2C2C28; vertical-align: top; }
 .lines tr:first-child td { border-top: 0; }
 .lines td + td { padding-left: 12px; }
+/* řádek, který jde rozkliknout */
+.lines tr.open { cursor: pointer; }
+.lines tr.open .cellbtn { font-weight: 500; }
+.lines tr.open:hover td { background: #22221E; }
+.table tfoot td { border-top: 2px solid #F2B705; }
+/* záznam, ze kterého se přišlo */
+.mark { outline: 2px solid #F2B705; outline-offset: 4px; border-radius: 4px; }
+.trip.mark { color: #F3F1EA; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 10px; }
 .bar { height: 8px; border-radius: 4px; background: #2C2C28; overflow: hidden; }
 .bar i { display: block; height: 100%; background: #F2B705; }

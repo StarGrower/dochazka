@@ -233,7 +233,7 @@ const tests: Array<[string, () => void]> = [
     assert.equal(stats.hours, 9);
     assert.ok(stats.kcPerHour !== null && Math.abs(stats.kcPerHour - 7100 / 9) < 0.01);
     assert.equal(Math.round(stats.budgetPct ?? 0), 79);
-    assert.deepEqual(stats.people, [{ name: 'Já', hours: 9 }]);
+    assert.deepEqual(stats.people, [{ id: 1, name: 'Já', hours: 9 }]);
   }],
   ['zakázka s pevnou cenou: k fakturaci = pevná cena minus vystavené podklady', () => {
     const stats = computeOrderStats({

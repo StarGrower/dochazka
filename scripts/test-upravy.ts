@@ -12,6 +12,9 @@ import { setDatabaseDriver, type Database } from '../packages/core/database';
 import * as db from '../packages/core/db';
 import * as invoices from '../packages/core/invoices';
 import { deleteOrderWork, listOrderWork, saveOrderWork, type OrderWorkDraft } from '../packages/core/orderWork';
+import { formatKc } from '../packages/core/format';
+import * as items from '../packages/core/orderItems';
+import * as machines from '../packages/core/machines';
 import * as orders from '../packages/core/orders';
 import { collectOrdersReport, filterOrders, orderFilterChoices, ordersFileNames, ordersReportHtml, ordersReportXlsx, sheetNames, splitOrders, toggleAll, withOptions } from '../packages/core/ordersReport';
 import { collectReport } from '../packages/core/report';
@@ -257,6 +260,73 @@ async function main() {
       assert.deepEqual(orderFilterChoices(list), { clients: [], statuses: ['running'] });
       assert.deepEqual(toggleAll([99, orderA], list.slice(0, 1), true), [99, orderA, list[0].id]);
       assert.deepEqual(toggleAll([99, orderA], list, false), [99]);
+    }]
+  );
+
+  tests.push(
+    ['rozklik zakázky: součet záznamů sedí s každým řádkem, i s filtrem osoby', async () => {
+      await on('telefon');
+      const addTrip = async (d: number, h: number, from: number, to: number, km: number, driver = 1) =>
+        (await (await raw()).runAsync('INSERT INTO trips (start_at, end_at, from_place_id, to_place_id, distance_m, vehicle_category_id, driver_id) VALUES (?, ?, ?, ?, ?, ?, ?)', [at(d, h), at(d, h, 20), from, to, km * 1000, tatra.id, driver])).lastInsertRowId;
+      const site = await place('Rybník', 20);
+      const id = await orders.saveOrder(null, { ...base, name: 'Rozklik', placeIds: [site] });
+      const rec = (date: string, categoryId: number, quantity: number, unit: 'hour' | 'day' | 'km', rateKc: number, o: object = {}) => db.addDayRecord({ date, categoryId, quantity, unit, rateKc, surchargePct: 0, source: 'manual', placeId: site, ...o });
+      await rec('2026-11-24', tatra.id, 7.35, 'hour', 900, { timeFrom: '07:00', timeTo: '14:21' });
+      await rec('2026-11-25', tatra.id, 8, 'hour', 900, { surchargePct: 25 });
+      const kmRec = await rec('2026-11-25', tatra.id, 16, 'km', 36);
+      await rec('2026-11-25', rucni.id, 3.33, 'hour', 250, { workerId: petr });
+      await saveOrderWork(id, null, draft({ date: '2026-11-26', categoryId: rucni.id, hours: 2 }));
+      await (await raw()).runAsync("INSERT INTO visits (place_id, start_at, end_at, source) VALUES (?, ?, ?, 'clvisit')", [site, at(25, 7), at(25, 15)]);
+      const inWork = await addTrip(25, 6, home, site, 15.9);
+      await db.setTripsWorkRecord([inWork], kmRec);
+      const own = await addTrip(26, 6, home, site, 12.345);
+      await addTrip(26, 16, site, home, 12.345, petr);
+      await orders.addExpense(id, { date: '2026-11-25', amountKc: 1234.5, description: 'štěrk', category: 'material' });
+      await machines.saveFuelEntry({ categoryId: tatra.id, fueledAt: at(24, 5), liters: 100, priceTotalKc: 3500, pricePerL: 35, fuelType: 'diesel', fullTank: true, counterValue: null, counterPhotoId: null, receiptPhotoId: null, latitude: null, longitude: null, payment: 'own_card', source: 'pump', note: '' });
+
+      const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} a ${b}`);
+      for (const worker of [null, 1, petr]) {
+        const d = (await orders.getOrderDetail(id, worker))!;
+        const get = async (item: string) => (await items.getOrderItem(id, item, worker))!;
+        for (const l of d.stats.lines) {
+          const i = await get(items.itemOfCategory(l.categoryId));
+          near(items.itemTotals(i).amountKc, l.amountKc, l.name);
+          assert.deepEqual([i.totalKc, i.quantityLabel, i.name], [l.amountKc, l.quantityLabel, l.name]);
+        }
+        const km = await get(items.ITEM_KM);
+        near(items.itemTotals(km).amountKc, d.stats.kmAmountKc, 'km');
+        near(km.rows.reduce((s, r) => s + r.quantity!, 0), d.stats.km, 'počet km');
+        for (const p of d.stats.people) near((await get(items.itemOfPerson(p.id))).rows.reduce((s, r) => s + (r.unit === 'hour' ? r.quantity! : 0), 0), p.hours, p.name);
+        near((await get(items.ITEM_EXPENSES)).rows.reduce((s, r) => s + r.amountKc!, 0), -d.stats.expensesKc, 'výdaje');
+        near(d.fuelParts.reduce((s, p) => s + p.kc, 0), d.stats.fuelCostKc, 'palivo');
+      }
+      const t = (await items.getOrderItem(id, items.itemOfCategory(tatra.id)))!;
+      const plain = (x: string) => x.replace(/\u00A0/g, ' ');
+      assert.equal(plain(items.itemSummary(t)), `Tatra · 15,4 h + 16 km = ${plain(formatKc(7.35 * 900 + 8 * 900 * 1.25 + 16 * 36))}`);
+      assert.deepEqual(t.calc.map(plain), ['7,35 h × 900 Kč/h = 6 615 Kč', '8 h × 900 Kč/h + 25 % = 9 000 Kč', '16 km × 36 Kč/km = 576 Kč']);
+      const kmRow = t.rows.find((r) => r.unit === 'km')!;
+      assert.deepEqual(kmRow.trips.map((x) => [x.id, x.date, x.from, x.to, x.publicFrom]), [[inWork, '2026-11-25', 'Domov', 'Rybník', 'soukromé místo']]);
+      assert.ok(items.kmMismatch(kmRow)?.includes('15,9 km'));
+      assert.deepEqual(t.rows.filter((r) => r.unit === 'hour').map((r) => [r.time, r.place]), [['7:00–14:21', 'Rybník'], ['7:00–15:00', 'Rybník']]); // druhý čas z pobytu
+      const trips = (await items.getOrderItem(id, items.ITEM_KM))!;
+      assert.deepEqual(trips.rows.map((r) => [r.who, r.what, r.why]), [['Já', 'Tatra', 'cesta na místo zakázky'], ['Petr', 'Tatra', 'cesta z místa zakázky']]);
+      assert.equal(trips.rows[0].id, own);
+      const hand = (await items.getOrderItem(id, items.itemOfCategory(rucni.id)))!;
+      assert.deepEqual(hand.rows.map((r) => [r.who, r.noLocation]), [['Petr', false], ['Já', true]]);
+
+      // soubor: soukromé místo se neprozradí, součet sedí, bez cen nejsou Kč
+      const settings = await db.getSettings();
+      const o = { withPrices: true, withNotes: false, dayOrder: 'asc' as const };
+      for (const i of [t, trips]) {
+        const html = items.orderItemHtml(i, settings, o);
+        const files = unzipSync(items.orderItemXlsx(i, o));
+        assert.ok(!html.includes('Domov') && html.includes('soukromé místo') && html.includes(formatKc(i.totalKc)));
+        assert.ok(!Object.values(files).some((f) => strFromU8(f).includes('Domov')));
+        assert.ok(!items.orderItemHtml(i, settings, { ...o, withPrices: false }).includes('Kč'));
+      }
+      assert.equal(items.orderItemFileName(t), 'Zakazka-Rozklik-Tatra');
+      assert.equal((await items.getOrderItem(id, items.itemOfCategory(bagr.id)))!.rows.length, 0);
+      assert.equal(await items.getOrderItem(99999, items.ITEM_KM), null);
     }]
   );
 

@@ -94,6 +94,14 @@ export function formatKc(amount: number): string {
   return `${amount < 0 && rounded !== 0 ? '−' : ''}${digits}\u00A0Kč`;
 }
 
+// S haléři, když nejsou nula (rozpis, kde musí sedět součet řádků): "343,40 Kč".
+export function formatKcExact(amount: number): string {
+  const cents = Math.round(Math.abs(amount) * 100);
+  const whole = formatKc(Math.trunc(cents / 100));
+  const text = cents % 100 === 0 ? whole : whole.replace('\u00A0Kč', `,${String(cents % 100).padStart(2, '0')}\u00A0Kč`);
+  return `${amount < 0 && cents !== 0 ? '−' : ''}${text}`;
+}
+
 // --- jednotky položek (oprava 2, C1) ---
 
 export function formatNumberCs(n: number): string {

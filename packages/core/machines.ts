@@ -20,7 +20,7 @@ import {
   type ServiceStatus,
   type UsageSample,
 } from './machineCalc';
-import { setOrderFuelCostProvider } from './orders';
+import { setOrderFuelCostProvider, type FuelPart } from './orders';
 import { tripKm } from './tripPlan';
 import type { WorkCategory } from './types';
 
@@ -505,38 +505,41 @@ export function fuelCostOf(e: FuelEntry): number {
 }
 
 // Palivo zakázky (etapa 5): u každého stroje průměrné náklady na palivo na
-// odpracovanou hodinu (vozidlo: na km) × hodiny (km) na zakázce.
-setOrderFuelCostProvider(async (orderId, eff) => {
+// odpracovanou hodinu (vozidlo: na km) × hodiny (km) na zakázce. S filtrem
+// pracovníka jen jeho hodiny a jízdy.
+setOrderFuelCostProvider(async (orderId, eff, workerId) => {
   const db = await getDb();
   const machines = await listMachines();
-  let kc = 0;
-  let liters = 0;
+  const parts: FuelPart[] = [];
   for (const m of machines) {
     const entries = await listFuelEntries(m.id);
     if (entries.length === 0) continue;
     const samples = await usageSamples(m);
     const totalUsage = samples.reduce((s, x) => s + x.amount, 0);
     if (totalUsage <= 0) continue;
-    const costPer = entries.reduce((s, e) => s + fuelCostOf(e), 0) / totalUsage;
+    const totalKc = entries.reduce((s, e) => s + fuelCostOf(e), 0);
     const litersPer = entries.reduce((s, e) => s + e.liters, 0) / totalUsage;
     let onOrder = 0;
     if (m.counterUnit === 'km') {
       // zakázka přejezdu je dopočtená (migrace v8), ne uložená
       const trips = (
         await db.getAllAsync<{ id: number; distance_m: number; road_distance_m: number | null; km_override: number | null }>(
-          'SELECT id, distance_m, road_distance_m, km_override FROM trips WHERE vehicle_category_id = ? AND is_deleted = 0',
-          [m.id]
+          `SELECT id, distance_m, road_distance_m, km_override FROM trips WHERE vehicle_category_id = ? AND is_deleted = 0 ${workerId !== null ? 'AND driver_id = ?' : ''}`,
+          workerId !== null ? [m.id, workerId] : [m.id]
         )
       ).filter((t) => eff.trips.get(t.id) === orderId);
       onOrder = trips.reduce((s, t) => s + tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }), 0);
     } else {
-      const rows = await db.getAllAsync<{ id: number; quantity: number }>("SELECT id, quantity FROM day_work_records WHERE category_id = ? AND unit = 'hour'", [m.id]);
+      const rows = await db.getAllAsync<{ id: number; quantity: number }>(
+        `SELECT id, quantity FROM day_work_records WHERE category_id = ? AND unit = 'hour' ${workerId !== null ? 'AND worker_id = ?' : ''}`,
+        workerId !== null ? [m.id, workerId] : [m.id]
+      );
       onOrder = rows.filter((r) => eff.records.get(r.id) === orderId).reduce((sum, r) => sum + r.quantity, 0);
     }
-    kc += onOrder * costPer;
-    liters += onOrder * litersPer;
+    if (onOrder <= 0) continue;
+    parts.push({ categoryId: m.id, name: m.name, unit: m.counterUnit === 'km' ? 'km' : 'h', onOrder, totalUsage, totalKc, kc: (onOrder * totalKc) / totalUsage, liters: onOrder * litersPer });
   }
-  return { kc, liters };
+  return parts;
 });
 
 // Varování při prvním zápisu dne pro stroj s nevyřešenou závadou (zadání).

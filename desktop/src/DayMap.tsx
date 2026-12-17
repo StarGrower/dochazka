@@ -16,7 +16,7 @@ type Point = [number, number];
 // Místo přenesené bez souřadnic má v databázi 0, 0.
 const point = (lat: number | null, lon: number | null): Point | null => (lat === null || lon === null || (lat === 0 && lon === 0) ? null : [lat, lon]);
 
-export default function DayMap({ day, stays, numbers }: { day: DayData; stays: TimelineStay<VisitWithPlace>[]; numbers: Map<number, string> }) {
+export default function DayMap({ day, stays, numbers, selected = null }: { selected?: number | null; day: DayData; stays: TimelineStay<VisitWithPlace>[]; numbers: Map<number, string> }) {
   const box = useRef<HTMLDivElement>(null);
   const [tiles, setTiles] = useState<boolean | null>(null);
   const [offline, setOffline] = useState(false);
@@ -36,7 +36,7 @@ export default function DayMap({ day, stays, numbers }: { day: DayData; stays: T
     const to = t.toPlaceId !== null ? placeAt.get(t.toPlaceId) : point(t.toLatitude, t.toLongitude);
     const gps = (day.points.get(t.id) ?? []).map((p): Point => [p.latitude, p.longitude]);
     const line = [...(from ? [from] : []), ...gps, ...(to ? [to] : [])];
-    return line.length > 1 ? [{ line, muted: t.isPrivate, guess: gps.length === 0 }] : [];
+    return line.length > 1 ? [{ id: t.id, line, muted: t.isPrivate, guess: gps.length === 0 }] : [];
   });
   const empty = stops.length === 0 && routes.length === 0;
 
@@ -53,18 +53,20 @@ export default function DayMap({ day, stays, numbers }: { day: DayData; stays: T
       });
       layer.addTo(map);
     }
-    for (const r of routes) L.polyline(r.line, { color: r.muted ? '#A39F93' : '#F2B705', weight: 5, dashArray: r.guess ? '2 10' : undefined, lineCap: 'round' }).addTo(map);
+    const chosen = routes.find((r) => r.id === selected);
+    if (chosen) L.polyline(chosen.line, { color: '#F3F1EA', weight: 13, lineCap: 'round' }).addTo(map); // světlý okraj pod vybranou
+    for (const r of routes) L.polyline(r.line, { color: r.muted ? '#A39F93' : '#F2B705', weight: r === chosen ? 7 : 5, opacity: chosen && r !== chosen ? 0.4 : 1, dashArray: r.guess ? '2 10' : undefined, lineCap: 'round' }).addTo(map);
     for (const s of stops) {
       L.marker(s.at, { icon: L.divIcon({ className: `pin ${s.label === '⌂' ? 'home' : ''}`, html: s.label }), title: s.name, keyboard: false, zIndexOffset: s.label === '⌂' ? 0 : 500 }).addTo(map);
     }
-    const bounds = L.latLngBounds([...stops.map((s) => s.at), ...routes.flatMap((r) => r.line)]);
+    const bounds = L.latLngBounds(chosen ? chosen.line : [...stops.map((s) => s.at), ...routes.flatMap((r) => r.line)]);
     map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16, animate: false });
     return () => {
       map.remove();
     };
     // Den se vždy načte jako nový objekt, ostatní je z něj odvozené.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, tiles, empty]);
+  }, [day, tiles, empty, selected]);
 
   if (empty) return <div className="map row" style={{ justifyContent: 'center', height: 200 }}><span className="muted">Pro tenhle den tu nejsou žádné polohy.</span></div>;
 

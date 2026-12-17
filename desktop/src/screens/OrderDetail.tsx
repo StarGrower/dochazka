@@ -1,9 +1,10 @@
 // Detail zakázky: k fakturaci, náklady a výsledek, lidé, výdaje, podklady,
 // rozpis po dnech.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { formatHodiny, formatKc, formatNumberCs, todayIso, toIsoDate } from '../../../packages/core/format';
+import { ITEM_EXPENSES, ITEM_FUEL, ITEM_KM, itemOfCategory, itemOfPerson } from '../../../packages/core/orderItems';
 import { EXPENSE_LABEL } from '../../../packages/core/orderReport';
 import { BUDGET_WARN_PCT } from '../../../packages/core/orderStats';
 import { getSettings, listCategories } from '../../../packages/core/db';
@@ -14,7 +15,7 @@ import { recordAmountKc } from '../../../packages/core/workCalc';
 import { ask, Modal } from '../dialog';
 import { NumberField, Select, type Option } from '../fields';
 import OrderWorkForm from '../OrderWorkForm';
-import { Icon } from '../ui';
+import { Icon, useKeepScroll } from '../ui';
 import OrderEdit from './OrderEdit';
 import OrderExport from './OrderExport';
 import { StatusBadge } from './Orders';
@@ -23,6 +24,11 @@ const cz = (iso: string) => `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 
 
 interface Props {
   orderId: number;
+  worker: number | null;
+  scroll: number;
+  dayScroll: number;
+  onWorker(id: number | null): void;
+  onItem(item: string): void;
   onBack(): void;
   onAssign(): void;
   onDay(date: string): void;
@@ -31,17 +37,25 @@ interface Props {
   onError(e: unknown): void;
 }
 
-const Line = ({ name, detail, value, strong = false, color }: { name: string; detail?: string; value: string; strong?: boolean; color?: string }) => (
-  <tr>
-    <td>{color && <i className="sw" style={{ background: color }} />}{strong ? <b>{name}</b> : name}{detail && <span className="muted small"> {detail}</span>}</td>
-    <td className={`r ${strong ? 'yellow' : ''}`}><b>{value}</b></td>
+const Line = ({ name, detail, value, strong = false, color, onOpen }: { name: string; detail?: string; value: string; strong?: boolean; color?: string; onOpen?(): void }) => (
+  <tr className={onOpen ? 'open' : ''} onClick={onOpen} title={onOpen && 'Ukázat, z čeho se skládá'}>
+    <td>{color && <i className="sw" style={{ background: color }} />}{strong ? <b>{name}</b> : onOpen ? <button className="cellbtn">{name}</button> : name}{detail && <span className="muted small"> {detail}</span>}</td>
+    <td className={`r ${strong ? 'yellow' : ''}`}><b>{value}</b>{onOpen && <span className="muted"> ›</span>}</td>
   </tr>
 );
 
-export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onInvoice, onReport, onError }: Props) {
+export const WorkerChips = ({ people, worker, onWorker }: { people: Person[]; worker: number | null; onWorker(id: number | null): void }) =>
+  people.length > 1 ? (
+    <div className="row" style={{ gap: 8 }}>
+      {[{ id: null as number | null, name: 'Všichni' }, ...people].map((p) => <button key={p.id ?? 'vse'} className={`chip ${worker === p.id ? 'on' : ''}`} onClick={() => onWorker(p.id)}>{p.name}</button>)}
+      {worker !== null && <span className="muted small">Jen {people.find((p) => p.id === worker)?.name}, bez výdajů zakázky.</span>}
+    </div>
+  ) : null;
+
+export default function OrderDetailView({ orderId, worker, scroll, dayScroll, onWorker, onItem, onBack, onAssign, onDay, onInvoice, onReport, onError }: Props) {
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
-  const [worker, setWorker] = useState<number | null>(null);
+  const dayList = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [expense, setExpense] = useState<{ amountKc: number | null; description: string; category: ExpenseCategory; date: string } | null>(null);
@@ -53,15 +67,23 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
   const load = useCallback(async () => {
     const d = await getOrderDetail(orderId, worker);
     if (!d) return onBack();
-    setDetail(d);
+    // Všechno najednou: rolování se vrací po prvním vykreslení, to už musí být celé.
+    const rest = { list: await listOrderWork(orderId), categories: await listCategories(true), settings: await getSettings() };
     setPeople(await listPeople());
-    setWork({ list: await listOrderWork(orderId), categories: await listCategories(true), settings: await getSettings() });
+    setWork(rest);
+    setDetail(d);
     // onBack se mění s každým překreslením okna, zakázka tím nová není
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, worker]);
   useEffect(() => {
     load().catch(onError);
   }, [load, onError]);
+  useKeepScroll(detail !== null, scroll);
+  useLayoutEffect(() => {
+    if (detail && dayList.current) dayList.current.scrollTop = dayScroll;
+    // jen po prvním načtení
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail !== null]);
   const act = (task: () => Promise<unknown>) => () => task().then(load).catch(onError);
 
   if (!detail) return null;
@@ -103,12 +125,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
       </header>
 
       {warning && <div className="notice bad" role="status" style={{ whiteSpace: 'pre-line' }}>Pozor, nevyřešená závada. {warning}</div>}
-      {people.length > 1 && (
-        <div className="row" style={{ gap: 8 }}>
-          {[{ id: null as number | null, name: 'Všichni' }, ...people].map((p) => <button key={p.id ?? 'vse'} className={`chip ${worker === p.id ? 'on' : ''}`} onClick={() => setWorker(p.id)}>{p.name}</button>)}
-          {workerName && <span className="muted small">Jen práce: {workerName}, bez výdajů zakázky.</span>}
-        </div>
-      )}
+      <WorkerChips people={people} worker={worker} onWorker={onWorker} />
 
       <section className="columns">
         <div className="stack" style={{ flex: 1, minWidth: 0, gap: 20 }}>
@@ -130,8 +147,8 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           <div className="panel">
             <h2 className="cd">K fakturaci</h2>
             <table className="lines"><tbody>
-              {stats.lines.map((l) => <Line key={l.categoryId} color={l.color} name={l.name} detail={l.quantityLabel} value={formatKc(l.amountKc)} />)}
-              {stats.km > 0 && <Line color="#A39F93" name="Kilometry" detail={`${formatNumberCs(Math.round(stats.km))} km`} value={formatKc(stats.kmAmountKc)} />}
+              {stats.lines.map((l) => <Line key={l.categoryId} color={l.color} name={l.name} detail={l.quantityLabel} value={formatKc(l.amountKc)} onOpen={() => onItem(itemOfCategory(l.categoryId))} />)}
+              {stats.km > 0 && <Line color="#A39F93" name="Kilometry" detail={`${formatNumberCs(Math.round(stats.km))} km`} value={formatKc(stats.kmAmountKc)} onOpen={() => onItem(ITEM_KM)} />}
               {stats.lines.length === 0 && stats.km === 0 && <tr><td className="muted">Zatím žádná práce.</td></tr>}
               <Line strong name={`Celkem${fixed ? ' (pevná cena)' : ''}`} value={formatKc(stats.billableKc)} />
             </tbody></table>
@@ -140,8 +157,8 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           <div className="panel">
             <h2 className="cd">Náklady a výsledek</h2>
             <table className="lines"><tbody>
-              <Line name="Palivo" detail={`${formatNumberCs(Math.round(stats.fuelLiters))} l`} value={formatKc(-stats.fuelCostKc)} />
-              <Line name="Výdaje" detail={stats.expensesByCategory.map((e) => EXPENSE_LABEL[e.category].toLowerCase()).join(', ')} value={formatKc(-stats.expensesKc)} />
+              <Line name="Palivo" detail={`${formatNumberCs(Math.round(stats.fuelLiters))} l`} value={formatKc(-stats.fuelCostKc)} onOpen={() => onItem(ITEM_FUEL)} />
+              <Line name="Výdaje" detail={stats.expensesByCategory.map((e) => EXPENSE_LABEL[e.category].toLowerCase()).join(', ')} value={formatKc(-stats.expensesKc)} onOpen={() => onItem(ITEM_EXPENSES)} />
               <Line strong name="Výsledek" detail={stats.kcPerHour !== null ? `${formatKc(stats.kcPerHour)}/h` : ''} value={formatKc(stats.resultKc)} />
             </tbody></table>
           </div>
@@ -152,7 +169,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
           {stats.days.length > 0 && (
             <div className="panel">
               <h2 className="cd">Po dnech</h2>
-              <div style={{ maxHeight: 420, overflowY: 'auto' }}>
+              <div ref={dayList} className="dayscroll" style={{ maxHeight: 420, overflowY: 'auto' }}>
                 <table className="lines"><tbody>
                   {stats.days.map((x) => (
                     <tr key={x.date}>
@@ -166,7 +183,7 @@ export default function OrderDetailView({ orderId, onBack, onAssign, onDay, onIn
             </div>
           )}
           {stats.people.length > 0 && (
-            <div className="panel"><h2 className="cd">Lidé</h2><table className="lines"><tbody>{stats.people.map((p) => <Line key={p.name} name={p.name} value={formatHodiny(p.hours)} />)}</tbody></table></div>
+            <div className="panel"><h2 className="cd">Lidé</h2><table className="lines"><tbody>{stats.people.map((p) => <Line key={p.id} name={p.name} value={formatHodiny(p.hours)} onOpen={() => onItem(itemOfPerson(p.id))} />)}</tbody></table></div>
           )}
           {work && work.list.length > 0 && (
             <div className="panel">

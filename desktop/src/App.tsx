@@ -23,7 +23,7 @@ import Send from './screens/Send';
 import Settings from './screens/Settings';
 import SideIncomes from './screens/SideIncomes';
 import { AskHost } from './dialog';
-import { Icon, isLocked, Logo, message, whenText } from './ui';
+import { type DayFocus, Icon, isLocked, Logo, message, whenText } from './ui';
 
 type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'income' | 'import' | 'send' | 'settings';
 interface Waiting {
@@ -58,6 +58,7 @@ export default function App() {
   const [orderView, setOrderView] = useState<OrderView>({ kind: 'list' });
   const [invoiceView, setInvoiceView] = useState<InvoiceView>({ kind: 'list' });
   const [reportOrder, setReportOrder] = useState<number | null>(null); // výkaz otevřený ze zakázky
+  const [dayFrom, setDayFrom] = useState<{ focus: DayFocus | null } | null>(null); // den otevřený ze zakázky
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
   const [lock, setLock] = useState<LockConfig | null>(null); // null = zámek vypnutý
   const [closed, setClosed] = useState<'start' | 'idle' | null>(null); // zamčeno
@@ -167,6 +168,7 @@ export default function App() {
   const profile = profiles.find((p) => p.id === current) ?? null;
   const go = (s: Screen) => leave(() => {
     setNotice(null);
+    setDayFrom(null);
     setScreen(s);
   });
   // Během načítání se nejde proklikat jinam, náhled má otevřenou databázi osoby z balíčku.
@@ -228,9 +230,9 @@ export default function App() {
             <button className="btn p" onClick={() => go('import')}><Icon name="nacist" size={18} />Načíst z telefonu</button>
           </div>
         ) : screen === 'day' ? (
-          <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} onBack={() => go('overview')} onError={onError} onUnsaved={onUnsaved} />
+          <Day date={date} profile={profile} onDate={(d) => leave(() => setDate(d))} focus={dayFrom?.focus ?? null} backLabel={dayFrom ? 'Zpět do zakázky' : 'Zpět na přehled'} onBack={() => go(dayFrom ? 'orders' : 'overview')} onError={onError} onUnsaved={onUnsaved} />
         ) : screen === 'orders' ? (
-          <Orders view={orderView} onView={setOrderView} onDay={(d) => { setDate(d); go('day'); }} onInvoice={(orderId) => { setInvoiceView({ kind: 'edit', orderId }); go('invoices'); }} onReport={(orderId) => { setReportOrder(orderId); go('reports'); }} onError={onError} />
+          <Orders view={orderView} onView={setOrderView} onDay={(d, focus) => { setDate(d); go('day'); setDayFrom({ focus }); }} onInvoice={(orderId) => { setInvoiceView({ kind: 'edit', orderId }); go('invoices'); }} onReport={(orderId) => { setReportOrder(orderId); go('reports'); }} onError={onError} />
         ) : screen === 'invoices' ? (
           <Invoices view={invoiceView} onView={(v) => leave(() => setInvoiceView(v))} onUnsaved={onUnsaved} onSend={() => go('send')} onError={onError} />
         ) : screen === 'reports' ? (
