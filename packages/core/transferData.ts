@@ -78,7 +78,7 @@ const dayOf = (value: string | number | null): string | null =>
 
 // Sloupce, podle kterých záznam patří do období (dva = od-do).
 const PERIOD_COLUMNS: Record<string, string[]> = {
-  day_work_records: ['date'], day_notes: ['date'], order_expenses: ['date'], visits: ['start_at', 'end_at'], trips: ['start_at', 'end_at'],
+  day_work_records: ['date'], day_notes: ['date'], order_expenses: ['date'], order_items: ['date'], visits: ['start_at', 'end_at'], trips: ['start_at', 'end_at'],
   invoice_batches: ['created_at'], invoices: ['issue_date'], counter_readings: ['read_at'], service_records: ['done_at'], defects: ['created_at'],
   fuel_entries: ['fueled_at'], fuel_stock_moves: ['moved_at'], logbook_gaps: ['from_at', 'to_at'],
 };
@@ -98,7 +98,7 @@ async function selectRows(l: Loaded, scope: ExportScope): Promise<Map<string, Se
   if (scope.kind === 'period') {
     for (const [table, [from, to]] of Object.entries(PERIOD_COLUMNS)) {
       take(table, (r) => {
-        const start = dayOf(r[from]);
+        const start = dayOf(r[from] ?? (table === 'order_items' ? r.created_at : null)); // položka datum mít nemusí
         // probíhající pobyt (bez konce) sahá do dneška
         const end = to ? dayOf(r[to]) ?? toIsoDate(new Date()) : start;
         return start !== null && end !== null && start <= scope.to && end >= scope.from;
@@ -113,7 +113,7 @@ async function selectRows(l: Loaded, scope: ExportScope): Promise<Map<string, Se
     take('orders', (r) => r.id === scope.orderId);
     take('day_work_records', (r) => eff.records.get(r.id as number) === scope.orderId);
     take('trips', (r) => eff.trips.get(r.id as number) === scope.orderId);
-    for (const table of ['order_expenses', 'invoice_batches', 'invoices']) take(table, mine);
+    for (const table of ['order_expenses', 'order_items', 'invoice_batches', 'invoices']) take(table, mine);
     const days = new Set([...chosen.get('day_work_records')!].map((r) => String(r.date)));
     for (const t of chosen.get('trips')!) days.add(dayOf(t.start_at)!);
     const places = new Set(l.orderPlaces.filter((p) => p.order_id === scope.orderId).map((p) => p.place_id));

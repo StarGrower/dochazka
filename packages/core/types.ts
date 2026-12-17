@@ -162,6 +162,11 @@ export interface Trip {
   vehicleSource: 'default' | 'learned' | 'bluetooth' | 'manual' | null;
   odoKm: number | null; // km opravené podle tachometru (původní zůstávají)
   editedAfterClose: boolean;
+  // Migrace v18: jízda zapsaná rukou v zakázce - bez polohy, trasy a času
+  // (start = konec = poledne dne), odkud a kam jen textem, km v kmOverride.
+  isManual: boolean;
+  fromText: string;
+  toText: string;
 }
 
 // --- etapa 5 - zakázky ---
@@ -203,7 +208,28 @@ export interface OrderExpense {
   description: string;
   category: ExpenseCategory;
   invoiceBatchId: number | null;
+  // migrace v18
+  shop: string;
+  docNumber: string;
+  paidBy: number | null; // people.id, null = neuvedeno
+  note: string;
+  rebill: boolean; // přeúčtovat zákazníkovi (jinak jen náklad)
+  markupPct: number;
 }
+
+// Vlastní položka zakázky (migrace v18): cokoli mimo práci, jízdy a nákupy.
+export interface CustomItem {
+  id: number;
+  orderId: number;
+  date: string | null;
+  description: string;
+  quantity: number;
+  unit: string; // ITEM_UNITS
+  unitPriceKc: number;
+  note: string;
+  invoiceBatchId: number | null;
+}
+export const ITEM_UNITS = ['ks', 'h', 'km', 'den', 'm³', 't', 'jízda', 'paušál'] as const;
 
 export interface InvoiceBatch {
   id: number;
@@ -275,6 +301,15 @@ export interface WorkLogRow {
   quantity: number;
   unit: RateUnit;
   amountKc: number;
+  trip?: true; // jízda (starší snímky příznak nemají)
+  detail?: string; // odkud → kam u ruční jízdy
+}
+
+// Nákupy k přeúčtování a vlastní položky ve výpisu prací (migrace v18).
+// Nákup nese jen účtovanou částku: obchod ani přirážka zákazníkovi nepatří.
+export interface WorkExtras {
+  purchases: { date: string; name: string; amountKc: number }[];
+  items: { date: string | null; name: string; quantity: number; unit: string; unitPriceKc: number; amountKc: number }[];
 }
 
 export interface WorkLogNote {
@@ -301,6 +336,7 @@ export interface Invoice {
   // Migrace v11: poznámky ke dnům výpisu (poznámka ke dni + poznámky
   // záznamů zakázky). Ve snímku vždy, na PDF jen se zapnutým přepínačem.
   workNotes?: WorkLogNote[];
+  workExtras?: WorkExtras | null; // migrace v18
   items: InvoiceItem[];
   totalKc: number;
   invoiceBatchId: number | null;
@@ -450,6 +486,8 @@ export interface AppSettings {
   registryText: string; // zápis v rejstříku (pod dodavatelem na faktuře)
   reportDayOrder: DayOrder; // poslední volba řazení dnů ve výkazech
   invoiceDayOrder: DayOrder; // totéž pro výpis prací na faktuře
+  purchaseMarkupPct: number; // výchozí přirážka k přeúčtovanému nákupu
+  invoicePurchasesSplit: boolean; // nákupy na faktuře: rozepsat / jedna položka
   invoiceOverdueReminders: boolean; // upozornění den a 8 dní po splatnosti (lib/invoiceReminders.ts)
   invoiceReminderTemplate: string; // text upomínky se zástupnými {cislo}, {castka}, … (lib/invoiceReminderText.ts)
   // --- Příležitostné příjmy (sideIncome.ts) ---
@@ -513,6 +551,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   registryText: 'Fyzická osoba zapsaná v živnostenském rejstříku.',
   reportDayOrder: 'asc',
   invoiceDayOrder: 'asc',
+  purchaseMarkupPct: 0,
+  invoicePurchasesSplit: false,
   invoiceOverdueReminders: true,
   invoiceReminderTemplate:
     'Dobrý den, dovoluji si připomenout fakturu č. {cislo} na {castka} se splatností {splatnost}, kterou zatím neevidujeme jako uhrazenou. Číslo účtu {ucet}, VS {vs}. Pokud už je zaplaceno, považujte zprávu za bezpředmětnou. Děkuji, {jmeno}',

@@ -13,19 +13,19 @@ import DayOrderRow from '@/components/DayOrderRow';
 import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import OrderBadge from '@/components/OrderBadge';
-import OrderWorkSheet from '@/components/OrderWorkSheet';
+import OrderEntrySheet, { type EntryTarget } from '@/components/OrderEntrySheet';
 import PdfPreview from '@/components/PdfPreview';
 import ToggleRow from '@/components/ToggleRow';
-import { getSettings, listCategories, updateSettings } from '@/lib/db';
+import { getSettings, updateSettings } from '@/lib/db';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from '@/lib/format';
 import { syncInvoiceReminders } from '@/lib/invoiceReminders';
-import { ITEM_EXPENSES, ITEM_FUEL, ITEM_KM, itemOfCategory, itemOfPerson } from '@/lib/orderItems';
+import { ENTRY_LABEL, itemText, listOrderEntries, MANUAL_TRIP_LABEL, restoreEntry, tripText, type EntryKind, type OrderEntries } from '@/lib/orderEntries';
+import { ITEM_EXPENSES, ITEM_FUEL, ITEM_KM, ITEM_PURCHASES, itemOfCategory, itemOfCustom, itemOfPerson, PURCHASES_NAME } from '@/lib/orderItems';
 import { EXPENSE_LABEL, orderReportHtml, orderReportXlsx, type OrderReportKind } from '@/lib/orderReport';
 import {
-  addExpense,
   createInvoiceBatch,
-  deleteExpense,
   deleteInvoiceBatch,
+  expenseLocked,
   getOrderDetail,
   listClients,
   listPeople,
@@ -33,10 +33,9 @@ import {
   setInvoiceBatchPaid,
   type OrderDetail,
 } from '@/lib/orders';
-import { BUDGET_WARN_PCT } from '@/lib/orderStats';
-import { listOrderWork } from '@/lib/orderWork';
+import { BUDGET_WARN_PCT, customItemKc, purchaseBillKc } from '@/lib/orderStats';
 import { safeFileName, shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
-import { ME_ID, type AppSettings, type Client, type DayOrder, type DayWorkRecordWithCategory, type ExpenseCategory, type Person, type WorkCategory } from '@/lib/types';
+import { ME_ID, type AppSettings, type Client, type DayOrder, type Person } from '@/lib/types';
 import { recordAmountKc } from '@/lib/workCalc';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
@@ -49,8 +48,6 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const orderId = Number(id);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
-  const [expenseOpen, setExpenseOpen] = useState(false);
-  const [expense, setExpense] = useState({ amount: '', description: '', category: 'material' as ExpenseCategory, date: toIsoDate(new Date()) });
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [invoiceNote, setInvoiceNote] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
@@ -63,20 +60,16 @@ export default function OrderDetailScreen() {
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState<Person[]>([]);
   const [workerFilter, setWorkerFilter] = useState<number | null>(null);
-  // Práce zapsaná přímo v zakázce, bez polohy (packages/core/orderWork.ts).
-  const [work, setWork] = useState<DayWorkRecordWithCategory[]>([]);
-  const [workTarget, setWorkTarget] = useState<DayWorkRecordWithCategory | 'new' | null>(null);
-  const [categories, setCategories] = useState<WorkCategory[]>([]);
-  const [settings, setSettings] = useState<AppSettings | null>(null);
+  // Záznamy zapsané přímo v zakázce a její koš (packages/core/orderEntries.ts).
+  const [entries, setEntries] = useState<OrderEntries | null>(null);
+  const [target, setTarget] = useState<EntryTarget | null>(null); // otevřený formulář
 
   const load = useCallback(async () => {
     setDetail(await getOrderDetail(orderId, workerFilter));
     setPeople(await listPeople());
     const s = await getSettings();
-    setSettings(s);
     setDayOrder(s.reportDayOrder);
-    setWork(await listOrderWork(orderId));
-    setCategories(await listCategories(true));
+    setEntries(await listOrderEntries(orderId));
   }, [orderId, workerFilter]);
 
   // useCallback je NUTNÝ - bez něj se `load` spustí po každém překreslení (oprava 2).
@@ -86,7 +79,7 @@ export default function OrderDetailScreen() {
     }, [load])
   );
 
-  if (!detail) {
+  if (!detail || !entries) {
     return (
       <SafeScreen style={styles.container}>
         <ActivityIndicator color={colors.accent} style={styles.loading} />
@@ -106,17 +99,31 @@ export default function OrderDetailScreen() {
   // Rozklik řádku až k záznamům; filtr osob platí i tam.
   const openItem = (item: string) => router.push(`/order/item?id=${order.id}&item=${item}${workerFilter !== null ? `&worker=${workerFilter}` : ''}`);
 
-  const saveExpense = async () => {
-    const amountKc = Number(expense.amount.replace(',', '.').replace(/\s/g, ''));
-    if (!(amountKc > 0)) {
-      Alert.alert('Chybí částka', 'Zadej částku výdaje v Kč.');
-      return;
-    }
-    await addExpense(order.id, { date: expense.date, amountKc, description: expense.description.trim(), category: expense.category });
-    setExpenseOpen(false);
-    setExpense({ amount: '', description: '', category: 'material', date: toIsoDate(new Date()) });
-    await load();
-  };
+  const fixedLabel = order.priceMode === 'fixed' ? ` (pevná cena${stats.extrasKc > 0 ? ' + nákupy a položky' : ''})` : '';
+
+  // Řádek „K fakturaci“ mimo stroje a km.
+  const extraRow = (key: string, name: string, quantity: string, amountKc: number, item: string, first: boolean) => (
+    <TouchableOpacity key={key} style={[styles.row, styles.open, first && styles.rowFirst]} onPress={() => openItem(item)}>
+      <View style={styles.rn}>
+        <View style={[styles.sw, { backgroundColor: colors.textMuted }]} />
+        <Text style={styles.rowText}>{name}</Text>
+        <Text style={styles.rq}>{quantity}</Text>
+      </View>
+      <Text style={styles.rv}>{formatKc(amountKc)} ›</Text>
+    </TouchableOpacity>
+  );
+  // Řádek ručního záznamu: ťuknutí otevře úpravu.
+  const personName = (id: number | null) => (id === null || id === ME_ID ? null : (people.find((p) => p.id === id)?.name ?? null));
+  const join = (...parts: (string | null | false)[]) => parts.filter(Boolean).join(' · ');
+  const entryRow = (kind: EntryKind, i: number, e: { id: number; date: string | null; text: string; amount: string; locked: boolean }) => (
+    <TouchableOpacity key={e.id} style={[styles.row, styles.open, i === 0 && styles.rowFirst]} onPress={() => setTarget({ kind, id: e.id })}>
+      <View style={styles.rn}>
+        {e.date && <Text style={styles.rowText}>{czDate(e.date)}</Text>}
+        <Text style={[styles.rq, styles.flexText]}>{join(e.text, e.locked && 'vyfakturováno')}</Text>
+      </View>
+      <Text style={styles.rv}>{e.amount} ›</Text>
+    </TouchableOpacity>
+  );
 
   const confirmInvoice = async () => {
     setBusy(true);
@@ -204,7 +211,7 @@ export default function OrderDetailScreen() {
             ))}
           </ScrollView>
         )}
-        {workerName && <Text style={styles.filterHint}>Jen práce: {workerName} (bez výdajů zakázky; přejezdy, kde řídil)</Text>}
+        {workerName && <Text style={styles.filterHint}>Jen práce: {workerName} (bez nákupů, výdajů a položek zakázky; přejezdy, kde řídil)</Text>}
         <View style={styles.hero}>
           <Text style={styles.hl}>NEVYFAKTUROVÁNO</Text>
           <Text style={styles.hv}>{formatKc(stats.unbilledKc)}</Text>
@@ -224,10 +231,14 @@ export default function OrderDetailScreen() {
           ) : (
             <Text style={styles.blText}>
               Celkem {formatKc(stats.billableKc)}
-              {order.priceMode === 'fixed' ? ' (pevná cena)' : ''}
+              {fixedLabel}
             </Text>
           )}
         </View>
+
+        <TouchableOpacity style={styles.assignBtn} accessibilityHint="Práce, jízda, nákup nebo položka" onPress={() => setTarget({ kind: 'work', id: null })}>
+          <Text style={styles.assignText}>+ Přidat</Text>
+        </TouchableOpacity>
 
         <Text style={styles.section}>K FAKTURACI</Text>
         <View style={styles.tb}>
@@ -251,9 +262,11 @@ export default function OrderDetailScreen() {
               <Text style={styles.rv}>{formatKc(stats.kmAmountKc)} ›</Text>
             </TouchableOpacity>
           )}
-          {stats.lines.length === 0 && stats.km === 0 && <Text style={styles.emptyRow}>Zatím žádné zápisy na místech zakázky.</Text>}
+          {stats.purchaseCount > 0 && extraRow('nakupy', PURCHASES_NAME, stats.purchaseCount > 1 ? `${stats.purchaseCount}×` : '', stats.purchasesKc, ITEM_PURCHASES, stats.lines.length === 0 && stats.km === 0)}
+          {stats.items.map((x, i) => extraRow(String(x.id), x.name, x.quantityLabel, x.amountKc, itemOfCustom(x.id), i === 0 && stats.lines.length === 0 && stats.km === 0 && stats.purchaseCount === 0))}
+          {stats.lines.length === 0 && stats.km === 0 && stats.extrasKc === 0 && <Text style={styles.emptyRow}>Zatím žádné zápisy na místech zakázky.</Text>}
           <View style={styles.row}>
-            <Text style={[styles.rowText, styles.tot]}>Celkem{order.priceMode === 'fixed' ? ' (pevná cena)' : ''}</Text>
+            <Text style={[styles.rowText, styles.tot]}>Celkem{fixedLabel}</Text>
             <Text style={[styles.rv, styles.rvY]}>{formatKc(stats.billableKc)}</Text>
           </View>
         </View>
@@ -297,58 +310,64 @@ export default function OrderDetailScreen() {
           </>
         )}
 
-        <View style={styles.sectionRow}>
-          <Text style={styles.section}>PRÁCE BEZ POLOHY</Text>
-          <TouchableOpacity onPress={() => setWorkTarget('new')} hitSlop={8}>
-            <Text style={styles.link}>+ Přidat práci</Text>
-          </TouchableOpacity>
-        </View>
-        <View style={styles.tb}>
-          {work.length === 0 && <Text style={styles.emptyRow}>Nic zapsaného ručně v zakázce.</Text>}
-          {work.map((w, i) => (
-            <TouchableOpacity key={w.id} style={[styles.row, i === 0 && styles.rowFirst]} onPress={() => setWorkTarget(w)}>
-              <View style={styles.rn}>
-                <Text style={styles.rowText}>{czDate(w.date)}</Text>
-                <Text style={styles.rq}>
-                  {[w.categoryName, formatHodiny(w.quantity), w.workerId !== ME_ID ? people.find((p) => p.id === w.workerId)?.name : null, w.note.trim() || null, w.invoiceBatchId ? 'vyfakturováno' : null].filter(Boolean).join(' · ')}
-                </Text>
-              </View>
-              <Text style={styles.rv}>{formatKc(recordAmountKc(w))} ›</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+        {entries.work.length > 0 && (
+          <>
+            <Text style={styles.section}>PRÁCE BEZ POLOHY</Text>
+            <View style={styles.tb}>
+              {entries.work.map((w, i) => entryRow('work', i, { id: w.id, date: w.date, text: join(w.categoryName, formatHodiny(w.quantity), personName(w.workerId), w.note.trim()), amount: formatKc(recordAmountKc(w)), locked: !!w.invoiceBatchId }))}
+            </View>
+          </>
+        )}
+
+        {entries.trips.length > 0 && (
+          <>
+            <Text style={styles.section}>RUČNÍ JÍZDY</Text>
+            <View style={styles.tb}>
+              {entries.trips.map((t, i) =>
+                entryRow('trip', i, { id: t.id, date: t.date, text: join(tripText(t), personName(t.driverId), t.note, MANUAL_TRIP_LABEL, t.isPrivate && 'soukromá, nepočítá se'), amount: t.isPrivate ? '' : formatKc(t.amountKc), locked: t.invoiced })
+              )}
+            </View>
+          </>
+        )}
 
         <View style={styles.sectionRow}>
-          <Text style={styles.section}>VÝDAJE</Text>
-          <TouchableOpacity onPress={() => setExpenseOpen(true)} hitSlop={8}>
+          <Text style={styles.section}>NÁKUPY A VÝDAJE</Text>
+          <TouchableOpacity onPress={() => setTarget({ kind: 'purchase', id: null })} hitSlop={8}>
             <Text style={styles.link}>+ Přidat výdaj</Text>
           </TouchableOpacity>
         </View>
         <View style={styles.tb}>
-          {detail.expenses.length === 0 && <Text style={styles.emptyRow}>Žádné výdaje.</Text>}
-          {detail.expenses.map((e, i) => (
-            <TouchableOpacity
-              key={e.id}
-              style={[styles.row, i === 0 && styles.rowFirst]}
-              onLongPress={() =>
-                Alert.alert('Smazat výdaj', `${e.description || EXPENSE_LABEL[e.category]} · ${formatKc(e.amountKc)}`, [
-                  { text: 'Zrušit', style: 'cancel' },
-                  { text: 'Smazat', style: 'destructive', onPress: async () => { await deleteExpense(e.id); await load(); } },
-                ])
-              }
-            >
-              <View style={styles.rn}>
-                <Text style={styles.rowText}>{czDate(e.date)}</Text>
-                <Text style={styles.rq}>
-                  {EXPENSE_LABEL[e.category]}
-                  {e.description ? ` · ${e.description}` : ''}
-                  {e.invoiceBatchId ? ' · vyúčtováno' : ''}
-                </Text>
-              </View>
-              <Text style={styles.rv}>{formatKc(e.amountKc)}</Text>
-            </TouchableOpacity>
-          ))}
+          {entries.expenses.length === 0 && <Text style={styles.emptyRow}>Žádné nákupy ani výdaje.</Text>}
+          {entries.expenses.map((e, i) =>
+            entryRow('purchase', i, {
+              id: e.id, date: e.date, amount: formatKc(e.amountKc), locked: expenseLocked(e),
+              text: join(EXPENSE_LABEL[e.category], e.description, e.shop, personName(e.paidBy), e.rebill ? `zákazníkovi ${formatKc(purchaseBillKc(e))}` : 'jen náklad'),
+            })
+          )}
         </View>
+
+        {entries.items.length > 0 && (
+          <>
+            <Text style={styles.section}>VLASTNÍ POLOŽKY</Text>
+            <View style={styles.tb}>{entries.items.map((x, i) => entryRow('item', i, { id: x.id, date: x.date, text: join(itemText(x), x.note), amount: formatKc(customItemKc(x)), locked: x.invoiceBatchId !== null }))}</View>
+          </>
+        )}
+
+        {entries.trash.length > 0 && (
+          <>
+            <Text style={styles.section}>SMAZANÉ ({entries.trash.length})</Text>
+            <View style={styles.tb}>
+              {entries.trash.map((t, i) => (
+                <View key={`${t.kind}${t.id}`} style={[styles.row, styles.open, i === 0 && styles.rowFirst]}>
+                  <Text style={[styles.rq, styles.flexText]}>{join(t.date && czDate(t.date), ENTRY_LABEL[t.kind], t.text)}</Text>
+                  <TouchableOpacity hitSlop={10} onPress={() => restoreEntry(order.id, t).then(load).catch((err) => Alert.alert('Nejde obnovit', err instanceof Error ? err.message : String(err)))}>
+                    <Text style={styles.link}>Obnovit</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          </>
+        )}
 
         {detail.batches.length > 0 && (
           <>
@@ -401,10 +420,6 @@ export default function OrderDetailScreen() {
             </View>
           </>
         )}
-
-        <TouchableOpacity style={styles.assignBtn} onPress={() => router.push(`/order/assign?id=${order.id}`)}>
-          <Text style={styles.assignText}>+ Přidat nepřiřazenou práci</Text>
-        </TouchableOpacity>
 
         <View style={styles.actions}>
           <TouchableOpacity style={styles.secondary} onPress={() => setExportOpen(true)}>
@@ -469,47 +484,6 @@ export default function OrderDetailScreen() {
         />
       </BottomSheetModal>
 
-      <BottomSheetModal
-        visible={expenseOpen}
-        onClose={() => setExpenseOpen(false)}
-        footer={
-          <View style={styles.footerRow}>
-            <TouchableOpacity style={styles.footerCancel} onPress={() => setExpenseOpen(false)}>
-              <Text style={styles.footerCancelText}>Zrušit</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.footerCta} onPress={saveExpense}>
-              <Text style={styles.ctaText}>ULOŽIT VÝDAJ</Text>
-            </TouchableOpacity>
-          </View>
-        }
-      >
-        <Text style={styles.modalTitle}>VÝDAJ K ZAKÁZCE</Text>
-        <View style={styles.chips}>
-          {(Object.keys(EXPENSE_LABEL) as ExpenseCategory[]).map((c) => (
-            <TouchableOpacity key={c} style={[styles.chip, expense.category === c && styles.chipOn]} onPress={() => setExpense((e) => ({ ...e, category: c }))}>
-              <Text style={[styles.chipText, expense.category === c && styles.chipTextOn]}>{EXPENSE_LABEL[c]}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <TextInput
-          style={styles.input}
-          value={expense.amount}
-          onChangeText={(t) => setExpense((e) => ({ ...e, amount: t }))}
-          placeholder="Částka Kč"
-          placeholderTextColor={colors.textMuted}
-          keyboardType="decimal-pad"
-          inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
-        />
-        <TextInput
-          style={styles.input}
-          value={expense.description}
-          onChangeText={(t) => setExpense((e) => ({ ...e, description: t }))}
-          placeholder="Popis (např. štěrk 8 t)"
-          placeholderTextColor={colors.textMuted}
-          inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
-        />
-      </BottomSheetModal>
-
       <BottomSheetModal visible={exportOpen} onClose={() => setExportOpen(false)}>
         <Text style={styles.modalTitle}>EXPORT ZAKÁZKY</Text>
         <Text style={styles.hint}>Pro odběratele: bez nákladů, s logem a tvými údaji. Interní: s náklady, výsledkem, lidmi a dny.</Text>
@@ -544,7 +518,16 @@ export default function OrderDetailScreen() {
           <Text style={styles.assignText}>Výkaz po dnech (i s dalšími zakázkami)</Text>
         </TouchableOpacity>
       </BottomSheetModal>
-      <OrderWorkSheet orderId={order.id} target={workTarget} categories={categories} people={people} settings={settings} onClose={() => setWorkTarget(null)} onSaved={load} />
+      <OrderEntrySheet
+        orderId={order.id}
+        target={target}
+        onClose={() => setTarget(null)}
+        onSaved={load}
+        onAssign={() => {
+          setTarget(null);
+          setTimeout(() => router.push(`/order/assign?id=${order.id}`), SHEET_CLOSE_MS);
+        }}
+      />
       <PdfPreview
         html={preview?.html ?? null}
         title={preview?.kind === 'client' ? 'PRO ODBĚRATELE' : 'INTERNÍ PŘEHLED'}
@@ -588,6 +571,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 34, borderTopWidth: 1, borderTopColor: colors.border, gap: 8 },
   rowFirst: { borderTopWidth: 0 },
   open: { minHeight: MIN_TOUCH },
+  flexText: { flexShrink: 1 },
   rn: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, flexWrap: 'wrap' },
   sw: { width: 9, height: 9, borderRadius: 2 },
   rowText: { color: colors.text, fontFamily: fonts.body, fontSize: fs(14) },
@@ -608,7 +592,6 @@ const styles = StyleSheet.create({
   modalCta: { height: 52, borderRadius: radii.card, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
   hint: { color: colors.textMuted, fontFamily: fonts.body, fontSize: fs(12), lineHeight: fs(17) },
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, paddingHorizontal: 12, minHeight: 48, color: colors.text, fontFamily: fonts.body, fontSize: fs(16), backgroundColor: colors.background, marginTop: 8 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   workerRow: { gap: 8 },
   assignBtn: { minHeight: MIN_TOUCH, borderRadius: radii.card, borderWidth: 1, borderColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   assignText: { color: colors.accent, fontFamily: fonts.bodySemiBold, fontSize: fs(14) },

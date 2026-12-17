@@ -35,14 +35,19 @@ export const LOGGED: Record<string, Logged> = {
   day_notes: { cols: ['note'], day: '$.date' },
   visits: { cols: ['start_at', 'end_at', 'place_id', 'is_deleted'], title: nameOf('places', '$.place_id'), day: localDay('start_at'), when: "($.source = 'manual' OR $.deleted_by IS 'user')" },
   trips: {
-    cols: ['km_override', 'is_private', 'is_business', 'vehicle_category_id', 'order_id', 'purpose', 'driver_id', 'is_deleted'],
-    title: `COALESCE(${nameOf('places', '$.from_place_id')}, '?') || ' → ' || COALESCE(${nameOf('places', '$.to_place_id')}, '?')`,
+    cols: ['km_override', 'is_private', 'is_business', 'vehicle_category_id', 'order_id', 'purpose', 'driver_id', 'from_text', 'to_text', 'is_deleted'],
+    title: `COALESCE(${nameOf('places', '$.from_place_id')}, NULLIF($.from_text, ''), '?') || ' → ' || COALESCE(${nameOf('places', '$.to_place_id')}, NULLIF($.to_text, ''), '?')`,
     day: localDay('start_at'),
     when: "($.user_edited = 1 OR $.order_manual = 1 OR $.deleted_by IS 'user')",
   },
   orders: { cols: ['name', 'client_id', 'status', 'price_mode', 'fixed_price_kc', 'budget_kc', 'date_from', 'date_to', 'note', 'is_deleted'], title: '$.name' },
   clients: { cols: ['name', 'ico', 'dic', 'address', 'note', 'is_deleted'], title: '$.name' },
-  order_expenses: { cols: ['date', 'amount_kc', 'description', 'category', 'order_id', 'is_deleted'], title: '$.description', day: '$.date' },
+  order_expenses: {
+    cols: ['date', 'amount_kc', 'description', 'category', 'shop', 'doc_number', 'paid_by', 'note', 'rebill', 'markup_pct', 'order_id', 'is_deleted'],
+    title: '$.description',
+    day: '$.date',
+  },
+  order_items: { cols: ['date', 'description', 'quantity', 'unit', 'unit_price_kc', 'note', 'order_id', 'invoice_batch_id', 'is_deleted'], title: '$.description', day: '$.date' },
   invoices: { cols: ['number', 'client_id', 'status', 'issue_date', 'due_date', 'payment', 'total_kc', 'paid_at', 'is_deleted'], title: '$.number' },
   people: { cols: ['name', 'rate_hour_kc', 'rate_day_kc', 'billable', 'is_deleted'], title: '$.name' },
   work_categories: {

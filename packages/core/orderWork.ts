@@ -5,7 +5,7 @@
 // do zakázky, výkazů, faktur i kalendáře a nic se nemusí sčítat ze dvou míst.
 
 import { hoursBetween } from './dayEdit';
-import { addDayRecord, deleteDayRecord, getSettings, listCategories, listNoLocationRecords, updateDayRecord } from './db';
+import { addDayRecord, deleteDayRecord, getDb, getSettings, listCategories, listNoLocationRecords, updateDayRecord } from './db';
 import { defectWarningFor } from './machines';
 import { effectiveOrders, listPeople } from './orders';
 import type { AppSettings, DayWorkRecordWithCategory } from './types';
@@ -75,5 +75,7 @@ export async function saveOrderWork(orderId: number, original: DayWorkRecordWith
 
 export async function deleteOrderWork(r: DayWorkRecordWithCategory): Promise<void> {
   if (r.invoiceBatchId) throw new Error('Vyfakturovaný zápis nejde smazat.');
+  // Zápis práce se maže natrvalo; do koše zakázky jde jeho kopie (restoreEntry).
+  if (r.orderId !== null) await (await getDb()).runAsync('INSERT INTO order_trash (order_id, record_json, deleted_at) VALUES (?, ?, ?)', [r.orderId, JSON.stringify(r), new Date().toISOString()]);
   await deleteDayRecord(r.id);
 }

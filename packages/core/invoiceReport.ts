@@ -20,10 +20,10 @@
 
 import { formatIban } from './bankAccount';
 import { sortDays } from './dayOrder';
-import { czDate, czDateWithWeekday, daysLabel, formatDecimal, itemTotal, periodLabel, quantityTotalsLabel, summarizeWorkLog, workLogRate, type WorkLogGroup } from './invoiceCalc';
+import { czDate, czDateWithWeekday, daysLabel, formatDecimal, itemTotal, periodLabel, PURCHASES_ITEM, quantityTotalsLabel, summarizeWorkLog, workLogRate, type WorkLogGroup } from './invoiceCalc';
 import { formatKc, formatQuantity } from './format';
 import { invoiceSpayd, qrSvg } from './spayd';
-import type { DayOrder, Invoice, InvoiceItem, InvoiceParty, WorkLogNote, WorkLogRow } from './types';
+import type { DayOrder, Invoice, InvoiceItem, InvoiceParty, WorkExtras, WorkLogNote, WorkLogRow } from './types';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
 
@@ -48,7 +48,12 @@ const LOG_ROW = 41;
 const NOTE_LINE = 17; // řádek poznámky (12 px kurzíva), ~105 znaků na řádek
 const NOTE_PAD = 10;
 
-type LogEntry = { kind: 'row'; row: WorkLogRow } | { kind: 'note'; note: WorkLogNote };
+type LogEntry =
+  | { kind: 'row'; row: WorkLogRow }
+  | { kind: 'note'; note: WorkLogNote }
+  | { kind: 'section'; name: string }
+  | { kind: 'purchase'; row: WorkExtras['purchases'][number] }
+  | { kind: 'item'; row: WorkExtras['items'][number] };
 
 const noteHeight = (n: WorkLogNote) =>
   NOTE_PAD + NOTE_LINE * n.note.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 105)), 0);
@@ -118,20 +123,29 @@ const MARK = `<svg viewBox="0 0 100 100" width="48" height="48" aria-hidden="tru
 
 // beforeNote: pod řádkem je poznámka dne -> bez čáry mezi nimi.
 const logRow = (r: WorkLogRow, beforeNote: boolean) =>
-  `<tr${beforeNote ? ' class="hasnote"' : ''}><td class="nw">${czDateWithWeekday(r.date)}</td><td class="ell">${esc(r.work)}</td><td class="ell">${esc(r.worker)}</td><td class="r">${esc(formatQuantity(r.quantity, r.unit))}</td><td class="r">${rateText(r)}</td><td class="r">${kcInvoice(r.amountKc)}</td></tr>`;
+  `<tr${beforeNote ? ' class="hasnote"' : ''}><td class="nw">${czDateWithWeekday(r.date)}</td><td class="ell">${esc(r.detail ? `${r.work} · ${r.detail}` : r.work)}</td><td class="ell">${esc(r.worker)}</td><td class="r">${esc(formatQuantity(r.quantity, r.unit))}</td><td class="r">${rateText(r)}</td><td class="r">${kcInvoice(r.amountKc)}</td></tr>`;
 
 const rateText = (r: WorkLogRow) => {
   const rate = workLogRate(r);
   return r.unit === 'hour' ? kcInvoice(rate) : `${kcInvoice(rate)}/${r.unit === 'day' ? 'den' : 'km'}`;
 };
 
-function recapTable(groups: WorkLogGroup[]): string {
-  return `<table><tbody>${groups.map((g) => `<tr><td class="ell">${esc(g.name)}</td><td class="r">${esc(quantityTotalsLabel(g.totals))}</td><td class="r">${kcInvoice(g.amountKc)}</td></tr>`).join('')}</tbody></table>`;
+const extraRow = (e: Extract<LogEntry, { kind: 'purchase' | 'item' }>) => {
+  const date = `<td class="nw">${e.row.date ? czDateWithWeekday(e.row.date) : ''}</td>`;
+  return e.kind === 'purchase'
+    ? `<tr>${date}<td class="ell" colspan="4">${esc(e.row.name)}</td><td class="r">${kcInvoice(e.row.amountKc)}</td></tr>`
+    : `<tr>${date}<td class="ell" colspan="2">${esc(e.row.name)}</td><td class="r">${esc(formatDecimal(e.row.quantity))}\u00A0${esc(e.row.unit)}</td><td class="r">${kcInvoice(e.row.unitPriceKc)}</td><td class="r">${kcInvoice(e.row.amountKc)}</td></tr>`;
+};
+
+type RecapGroup = Omit<WorkLogGroup, 'totals'> & { totals: WorkLogGroup['totals'] | null };
+function recapTable(groups: RecapGroup[]): string {
+  return `<table><tbody>${groups.map((g) => `<tr><td class="ell">${esc(g.name)}</td><td class="r">${g.totals ? esc(quantityTotalsLabel(g.totals)) : ''}</td><td class="r">${kcInvoice(g.amountKc)}</td></tr>`).join('')}</tbody></table>`;
 }
 
 // Výpis prací se tiskne jen se zapnutou přílohou a když je co vypsat -
 // podle toho i řádek „Příloha: …“ a počet stran.
-export const hasWorkLog = (inv: Pick<Invoice, 'workLog' | 'orderId'>) => inv.orderId !== null && (inv.workLog?.length ?? 0) > 0;
+export const hasWorkLog = (inv: Pick<Invoice, 'workLog' | 'orderId' | 'workExtras'>) =>
+  inv.orderId !== null && (inv.workLog?.length ?? 0) + (inv.workExtras?.purchases.length ?? 0) + (inv.workExtras?.items.length ?? 0) > 0;
 
 export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const no = esc(inv.number || '—');
@@ -140,8 +154,18 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
   const bank = inv.payment === 'transfer';
   const iban = bank ? inv.supplier.iban : null;
   const showLog = inv.withWorkLog && hasWorkLog(inv);
-  const log = showLog ? sortDays(inv.workLog as WorkLogRow[], opts.dayOrder ?? 'asc') : [];
+  const order = opts.dayOrder ?? 'asc';
+  const log = showLog ? sortDays(inv.workLog ?? [], order) : [];
   const summary = summarizeWorkLog(log);
+  const purchases = showLog ? sortDays(inv.workExtras?.purchases ?? [], order) : [];
+  const extraItems = showLog ? (inv.workExtras?.items ?? []) : [];
+  const purchasesKc = purchases.reduce((s, p) => s + p.amountKc, 0);
+  const extraItemsKc = extraItems.reduce((s, i) => s + i.amountKc, 0);
+  const byWork: RecapGroup[] = [
+    ...summary.byWork,
+    ...(purchases.length > 0 ? [{ name: PURCHASES_ITEM, totals: null, amountKc: purchasesKc }] : []),
+    ...(extraItems.length > 0 ? [{ name: 'Položky', totals: null, amountKc: extraItemsKc }] : []),
+  ];
   const watermark = inv.status === 'draft' ? 'KONCEPT' : inv.status === 'cancelled' ? 'ZRUŠENO' : '';
   const wm = watermark ? `<div class="wm" aria-hidden="true"><span>${watermark}</span></div>` : '';
   const carried = inv.carries.reduce((s, c) => s + c.hours, 0);
@@ -151,15 +175,27 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
 
   const items = inv.items.filter((i) => i.name.trim() || i.quantity !== 0 || i.unitPriceKc !== 0);
   const itemPages = paginate(items, itemHeight, INNER - FOOT - P1_HEAD - THEAD - SAFETY, INNER - FOOT - CONT_HEAD - THEAD - SAFETY, ITEMS_TAIL);
-  const recapRows = Math.max(summary.byWork.length, summary.byWorker.length);
+  const recapRows = Math.max(byWork.length, summary.byWorker.length);
   const logTail = 44 + 28 + 22 + recapRows * 32 + 8 + (carryNote ? 40 : 0);
-  // Poznámka dne hned za jeho posledním řádkem (řádky dne jsou vždy u sebe).
+  // Části výpisu: práce, jízdy, nákupy, položky (nadpisy jen když jich je víc;
+  // starší snímky jízdy označené nemají a zůstávají, jak byly). Poznámka dne
+  // je hned za jeho posledním řádkem práce, v den bez práce za jízdou.
   const notes = new Map((opts.withNotes ? (inv.workNotes ?? []) : []).map((n) => [n.date, n]));
-  const entries: LogEntry[] = log.flatMap((row, i) => {
-    const note = notes.get(row.date);
-    return note && log[i + 1]?.date !== row.date ? [{ kind: 'row' as const, row }, { kind: 'note' as const, note }] : [{ kind: 'row' as const, row }];
-  });
-  const logPages = showLog ? paginate(entries, (e) => (e.kind === 'row' ? LOG_ROW : noteHeight(e.note)), INNER - FOOT - CONT_HEAD - THEAD - SAFETY, INNER - FOOT - CONT_HEAD - THEAD - SAFETY, logTail) : [];
+  const work = log.filter((r) => !r.trip);
+  const worked = new Set(work.map((r) => r.date));
+  const withNotes = (rows: WorkLogRow[], noteFor: (date: string) => boolean): LogEntry[] =>
+    rows.flatMap((row, i) => {
+      const note = noteFor(row.date) ? notes.get(row.date) : undefined;
+      return note && rows[i + 1]?.date !== row.date ? [{ kind: 'row' as const, row }, { kind: 'note' as const, note }] : [{ kind: 'row' as const, row }];
+    });
+  const sections: { name: string; entries: LogEntry[] }[] = [
+    { name: 'Práce', entries: withNotes(work, () => true) },
+    { name: 'Jízdy', entries: withNotes(log.filter((r) => r.trip), (date) => !worked.has(date)) },
+    { name: 'Nákupy', entries: purchases.map((row): LogEntry => ({ kind: 'purchase', row })) },
+    { name: 'Položky', entries: extraItems.map((row): LogEntry => ({ kind: 'item', row })) },
+  ].filter((s) => s.entries.length > 0);
+  const entries = sections.length > 1 ? sections.flatMap((s): LogEntry[] => [{ kind: 'section', name: s.name }, ...s.entries]) : (sections[0]?.entries ?? []);
+  const logPages = showLog ? paginate(entries, (e) => (e.kind === 'note' ? noteHeight(e.note) : LOG_ROW), INNER - FOOT - CONT_HEAD - THEAD - SAFETY, INNER - FOOT - CONT_HEAD - THEAD - SAFETY, logTail) : [];
   const pageCount = itemPages.length + logPages.length;
   const logFirstPage = itemPages.length + 1;
   const foot = (n: number, withNo: boolean) =>
@@ -237,15 +273,19 @@ export function invoiceHtml(inv: Invoice, opts: InvoiceHtmlOptions): string {
         .map((e, i) =>
           e.kind === 'note'
             ? `<tr class="dnote"><td colspan="6">${esc(e.note.note).replace(/\n/g, '<br>')}</td></tr>`
-            : logRow(e.row, chunk[i + 1]?.kind === 'note')
+            : e.kind === 'section'
+              ? `<tr class="sec"><td colspan="6">${esc(e.name)}</td></tr>`
+              : e.kind === 'row'
+                ? logRow(e.row, chunk[i + 1]?.kind === 'note')
+                : extraRow(e)
         )
         .join('');
       const tfoot = last
-        ? `<tfoot><tr><td>Celkem</td><td>${daysLabel(summary.days)}</td><td></td><td class="r">${esc(quantityTotalsLabel(summary.totals))}</td><td></td><td class="r">${kcInvoice(summary.amountKc)}</td></tr></tfoot>`
+        ? `<tfoot><tr><td>Celkem</td><td>${log.length > 0 ? daysLabel(summary.days) : ''}</td><td></td><td class="r">${log.length > 0 ? esc(quantityTotalsLabel(summary.totals)) : ''}</td><td></td><td class="r">${kcInvoice(summary.amountKc + purchasesKc + extraItemsKc)}</td></tr></tfoot>`
         : '';
       const table = chunk.length > 0 || last ? `<table class="log">${logHead}<tbody>${rows}</tbody>${tfoot}</table>` : '';
       const recap = last
-        ? `<div class="recap"><div><div class="lbl">Souhrn podle druhu práce</div>${recapTable(summary.byWork)}</div><div><div class="lbl">Souhrn podle pracovníků</div>${recapTable(summary.byWorker)}</div></div>`
+        ? `<div class="recap"><div><div class="lbl">Souhrn podle druhu práce</div>${recapTable(byWork)}</div><div><div class="lbl">Souhrn podle pracovníků</div>${recapTable(summary.byWorker)}</div></div>`
         : '';
       pages.push(
         `<section class="page">${wm}<div class="p2h"><div><h2>Výpis prací${idx > 0 ? ' (pokračování)' : ''}</h2><p>${sub}</p></div>${MARK}</div><div class="bar bar2"></div>${table}${last ? carryNote : ''}${recap}${foot(logFirstPage + idx, true)}</section>`
@@ -321,6 +361,7 @@ tfoot td{font-weight:700;border-bottom:0;border-top:2px solid var(--ink)}
 .recap table td{padding:7px 6px}
 .log tr.hasnote td{border-bottom:0;padding-bottom:4px}
 .log tr.dnote td{font-size:12px;line-height:17px;font-style:italic;color:var(--muted);padding:0 6px 8px;white-space:normal}
+.log tr.sec td{font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:15px;line-height:18px;padding:14px 6px 6px;text-transform:uppercase;letter-spacing:.06em}
 .recap .ell{max-width:150px}
 </style></head><body>
 ${pages.join('\n')}

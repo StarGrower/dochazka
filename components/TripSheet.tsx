@@ -102,7 +102,9 @@ export default function TripSheet({
         <Text style={styles.title}>PŘEJEZD</Text>
         <Text style={styles.subtitle}>{title}</Text>
         <Text style={styles.hint}>
-          {trip.isEstimate
+          {trip.isManual
+            ? 'Zapsaná rukou v zakázce, bez polohy. Odkud, kam a datum se mění v zakázce.'
+            : trip.isEstimate
             ? `Odhad bez bodů GPS${trip.gpsNote ? ` - ${trip.gpsNote}` : ''}`
             : `Trasa GPS: ${trip.pointCount} bodů`}
           {trip.roadStatus === 'pending' ? ' · dopočet po silnici čeká na síť' : ''}
@@ -113,7 +115,7 @@ export default function TripSheet({
           <Text style={styles.label}>Km</Text>
           <NumPad value={km} step={1} unitLabel="km" onChange={(v) => setKm(round1(v))} />
         </View>
-        {trip.kmOverride !== null && (
+        {trip.kmOverride !== null && !trip.isManual && (
           <TouchableOpacity onPress={() => setKm(computedKm)} hitSlop={8}>
             <Text style={styles.link}>Vrátit vypočtené ({formatNumberCs(computedKm)} km)</Text>
           </TouchableOpacity>
@@ -144,6 +146,7 @@ export default function TripSheet({
           <Text style={styles.addedText}>Km tohoto přejezdu jsou už v Práci a strojích.</Text>
         ) : (
           privacy !== 'private' &&
+          !trip.isManual &&
           vehicle && (
             <>
               <TouchableOpacity style={styles.primaryButton} onPress={() => onAddToWork(trip, edit, false)}>
@@ -163,7 +166,7 @@ export default function TripSheet({
           )
         )}
 
-        {!trip.isEstimate && (
+        {!trip.isEstimate && !trip.isManual && (
           <TouchableOpacity style={styles.discard} onPress={() => onDiscardRoute(trip)}>
             <Text style={styles.link}>Zahodit trasu (chybná) a použít odhad</Text>
           </TouchableOpacity>

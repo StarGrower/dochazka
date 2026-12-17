@@ -13,7 +13,12 @@ import * as db from '../packages/core/db';
 import * as invoices from '../packages/core/invoices';
 import { deleteOrderWork, listOrderWork, saveOrderWork, type OrderWorkDraft } from '../packages/core/orderWork';
 import { formatKc } from '../packages/core/format';
+import * as calc from '../packages/core/invoiceCalc';
+import { invoiceHtml } from '../packages/core/invoiceReport';
+import { listLogbookTrips } from '../packages/core/logbook';
+import * as entries from '../packages/core/orderEntries';
 import * as items from '../packages/core/orderItems';
+import { orderReportHtml, orderReportXlsx } from '../packages/core/orderReport';
 import * as machines from '../packages/core/machines';
 import * as orders from '../packages/core/orders';
 import { collectOrdersReport, filterOrders, orderFilterChoices, ordersFileNames, ordersReportHtml, ordersReportXlsx, sheetNames, splitOrders, toggleAll, withOptions } from '../packages/core/ordersReport';
@@ -327,6 +332,201 @@ async function main() {
       assert.equal(items.orderItemFileName(t), 'Zakazka-Rozklik-Tatra');
       assert.equal((await items.getOrderItem(id, items.itemOfCategory(bagr.id)))!.rows.length, 0);
       assert.equal(await items.getOrderItem(99999, items.ITEM_KM), null);
+    }]
+  );
+
+  // --- ruční jízdy, nákupy a vlastní položky ---
+  const text = (x: string) => x.replace(/ /g, ' ');
+  const trip = (o: Partial<entries.ManualTripDraft> = {}): entries.ManualTripDraft => ({ date: '2026-12-03', from: 'Sklad', to: 'Pískovna', km: 30, vehicleId: tatra.id, driverId: 1, isPrivate: false, note: 'pro písek', ...o });
+  const purchase = (o: Partial<entries.PurchaseDraft> = {}): entries.PurchaseDraft => ({ ...entries.newPurchaseDraft('2026-12-04', 10), description: 'Roura', shop: 'Stavebniny U Mostu', docNumber: 'D-77', amountKc: 1000, ...o });
+  const item = (o: Partial<entries.ItemDraft> = {}): entries.ItemDraft => ({ ...entries.newItemDraft(), description: 'Písek', quantity: 3, unit: 't', unitPriceKc: 450.5, ...o });
+  let extra = 0; // zakázka podle ceníku
+  let kmRate = 0;
+  let hourRate = 0; // bagr, dřívější testy ceník mění
+  const stats = async (id: number, worker: number | null = null) => (await orders.getOrderDetail(id, worker))!.stats;
+  tests.push(
+    ['ruční jízda, nákup a položka: součty zakázky, náklady, filtr osoby a kontrola vstupu', async () => {
+      await on('telefon');
+      extra = await orders.saveOrder(null, { ...base, name: 'Přípojka', placeIds: [] });
+      kmRate = (await db.listCategories()).find((c) => c.id === tatra.id)!.rates.km;
+      hourRate = (await db.listCategories()).find((c) => c.id === bagr.id)!.rates.hour;
+      await assert.rejects(entries.saveManualTrip(extra, null, trip({ km: 0 })), /km/);
+      await assert.rejects(entries.saveManualTrip(extra, null, trip({ to: ' ' })), /odkud a kam/);
+      await assert.rejects(entries.savePurchase(extra, null, purchase({ amountKc: null })), /částku/);
+      await assert.rejects(entries.savePurchase(extra, null, purchase({ description: '' })), /co se koupilo/);
+      await assert.rejects(entries.saveCustomItem(extra, null, item({ quantity: null })), /množství/);
+      await saveOrderWork(extra, null, draft({ date: '2026-12-03', hours: 2 }));
+      await entries.saveManualTrip(extra, null, trip());
+      await entries.saveManualTrip(extra, null, trip({ date: '2026-12-05', to: 'Chata', km: 99, isPrivate: true }));
+      await entries.savePurchase(extra, null, purchase());
+      await entries.savePurchase(extra, null, purchase({ description: 'Svačina', amountKc: 200, rebill: false }));
+      await entries.saveCustomItem(extra, null, item());
+      const s = await stats(extra);
+      const total = 2 * hourRate + 30 * kmRate + 1100 + 1351.5;
+      assert.deepEqual([s.km, s.kmAmountKc, s.purchasesKc, s.expensesKc, s.items.length], [30, 30 * kmRate, 1100, 1200, 1]);
+      assert.ok(Math.abs(s.billableKc - total) < 1e-6 && Math.abs(s.unbilledKc - total) < 1e-6 && Math.abs(s.resultKc - (total - 1200)) < 1e-6);
+      const mine = await stats(extra, 1);
+      assert.deepEqual([mine.km, mine.purchasesKc, mine.expensesKc, mine.items.length], [30, 0, 0, 0]);
+      assert.equal((await stats(extra, petr)).km, 0);
+      const e = await entries.listOrderEntries(extra);
+      assert.deepEqual([e.work.length, e.trips.length, e.expenses.length, e.items.length, e.trash.length], [1, 2, 2, 1, 0]);
+      const summary = (await orders.listOrderSummaries()).find((o) => o.order.id === extra)!;
+      assert.ok(Math.abs(summary.unbilledKc - total) < 1e-6);
+    }],
+    ['rozklik nákupů, položky a ruční jízdy; soubory bez přirážky a obchodu', async () => {
+      const get = async (i: string) => (await items.getOrderItem(extra, i))!;
+      const s = await stats(extra);
+      const bought = await get(items.ITEM_PURCHASES);
+      assert.deepEqual([bought.rows.length, items.itemTotals(bought).amountKc, bought.totalKc], [1, 1100, s.purchasesKc]);
+      assert.equal(text(items.rowRate(bought.rows[0])), '1 000 Kč + 10 %');
+      const own = await get(items.itemOfCustom(s.items[0].id));
+      assert.deepEqual([items.itemTotals(own).amountKc, text(items.itemSummary(own))], [1351.5, `Písek · 3 t = ${text(formatKc(1351.5))}`]);
+      const km = await get(items.ITEM_KM);
+      assert.deepEqual(km.rows.map((r) => [r.trip!.from, r.trip!.to, r.trip!.manual, r.time, r.why, r.note]), [['Sklad', 'Pískovna', true, '', 'ruční jízda', 'pro písek']]);
+      const cost = await get(items.ITEM_EXPENSES);
+      assert.equal(items.itemTotals(cost).amountKc, -1200);
+      const settings = await db.getSettings();
+      const o = { withPrices: true, withNotes: false, dayOrder: 'asc' as const };
+      const html = items.orderItemHtml(bought, settings, o) + Object.values(unzipSync(items.orderItemXlsx(bought, o))).map((f) => strFromU8(f)).join('');
+      assert.ok(html.includes('Roura') && !/10 %|U Mostu|přirážka/.test(html));
+      const d = (await orders.getOrderDetail(extra))!;
+      const client = orderReportHtml(d, 'client', settings, null);
+      assert.ok(client.includes('Materiál a nákupy') && client.includes('Písek') && !/U Mostu|Svačina/.test(client));
+      assert.ok(/U Mostu/.test(orderReportHtml(d, 'internal', settings, null)));
+      assert.ok(strFromU8(unzipSync(orderReportXlsx(d, 'client'))['xl/worksheets/sheet1.xml']).includes('Nákup: Roura'));
+      const r = await collectOrdersReport([extra], { withPrices: true, withMap: false, detailed: true, signatureSvgPath: null });
+      const whole = await ordersReportHtml(r, settings);
+      assert.ok(whole.includes('Sklad → Pískovna ruční jízda') && /Nákupy.*Roura.*Položky.*Písek/s.test(whole) && !/U Mostu|Svačina|Chata/.test(whole) && whole.includes(formatKc(d.stats.billableKc)));
+      const rows = [...strFromU8(unzipSync(ordersReportXlsx(r))['xl/worksheets/sheet1.xml']).matchAll(/<row[^>]*>(.*?)<\/row>/g)].map((m) => Number(/<c r="L\d+"[^>]*><v>([^<]*)/.exec(m[1])?.[1] ?? 0));
+      assert.ok(Math.abs(rows[rows.length - 1] - d.stats.billableKc) < 0.01);
+      const period = await report('2026-12-03', '2026-12-03');
+      assert.deepEqual(period.days[0].trips.map((t) => [t.fromName, t.from, t.manual]), [['Sklad', '', true]]);
+      const book = (await listLogbookTrips()).filter((t) => t.isManual);
+      assert.deepEqual(book.map((t) => [t.fromLabel, t.toLabel, t.km]).sort(), [['Sklad', 'Chata', 99], ['Sklad', 'Pískovna', 30]]);
+    }],
+    ['ruční jízdu nezmění přepočet pobytů ani dopočet po silnici', async () => {
+      const ids = (await entries.listManualTrips(extra)).map((t) => t.id);
+      const none = (list: { id: number }[]) => assert.ok(!list.some((t) => ids.includes(t.id)));
+      none(await db.listTripsForReconcile(null));
+      none(await db.listUnloggedTrips('2027-01-01T00:00:00.000Z'));
+      none(await db.listTripsNeedingRoad(1000));
+      await db.updateTripUserFields(ids[0], { kmOverride: null, privacy: 'private', vehicleCategoryId: tatra.id });
+      assert.equal((await entries.listManualTrips(extra)).find((t) => t.id === ids[0])!.km, 99);
+    }],
+    ['úprava, koš a obnovení všech typů', async () => {
+      const before = await entries.listOrderEntries(extra);
+      const s = await stats(extra);
+      await deleteOrderWork(before.work[0]);
+      await entries.deleteEntry('trip', before.trips.find((t) => !t.isPrivate)!.id);
+      for (const e of before.expenses) await entries.deleteEntry('purchase', e.id);
+      await entries.deleteEntry('item', before.items[0].id);
+      const gone = await entries.listOrderEntries(extra);
+      assert.deepEqual([gone.work.length, gone.trips.length, gone.expenses.length, gone.items.length, gone.trash.length], [0, 1, 0, 0, 5]);
+      assert.equal((await stats(extra)).billableKc, 0);
+      for (const t of gone.trash) await entries.restoreEntry(extra, t);
+      assert.equal((await entries.listOrderEntries(extra)).trash.length, 0);
+      assert.deepEqual(await stats(extra), s);
+      const now = await entries.listOrderEntries(extra);
+      const t = now.trips.find((x) => !x.isPrivate)!;
+      await entries.saveManualTrip(extra, t, { ...entries.tripDraftOf(t), km: 40 });
+      assert.equal((await stats(extra)).km, 40);
+      await entries.saveManualTrip(extra, { ...t, km: 40 }, entries.tripDraftOf(t));
+      const log = await (await raw()).getAllAsync<{ table_name: string; title: string; action: string }>("SELECT table_name, title, action FROM change_log WHERE table_name IN ('trips', 'order_items', 'order_expenses')");
+      assert.ok(log.some((l) => l.table_name === 'trips' && l.title === 'Sklad → Pískovna') && log.some((l) => l.table_name === 'order_items' && l.title === 'Písek'));
+    }],
+    ['přenos: nové záznamy dojdou celé, export zakázky je má také', async () => {
+      const p = await send('telefon', 'pocitac');
+      await load(p);
+      const id = (await orders.listOrders()).find((o) => o.name === 'Přípojka')!.id;
+      const e = await entries.listOrderEntries(id);
+      assert.deepEqual([e.work.length, e.trips.length, e.expenses.length, e.items.length], [1, 2, 2, 1]);
+      const roura = e.expenses.find((x) => x.description === 'Roura')!;
+      assert.deepEqual([roura.shop, roura.docNumber, roura.paidBy, roura.rebill, roura.markupPct], ['Stavebniny U Mostu', 'D-77', 1, true, 10]);
+      assert.ok(Math.abs((await stats(id)).billableKc - (2 * hourRate + 30 * kmRate + 1100 + 1351.5)) < 1e-6);
+      await on('telefon');
+      const part = await buildPackage({ scope: { kind: 'order', orderId: extra }, noLocations: true });
+      assert.deepEqual([part.records.order_items.length, part.records.order_expenses.length, part.records.trips.filter((t) => t.data.is_manual === 1).length], [1, 2, 1]);
+    }],
+    ['faktura: předvyplní práci, km, nákupy a položky; výpis má části; vystavení a zrušení', async () => {
+      await on('telefon');
+      const inv = await invoices.newInvoice(extra);
+      const s = await stats(extra);
+      assert.deepEqual(inv.items.map((i) => i.name).sort(), ['Bagr', 'Doprava', 'Materiál a nákupy', 'Písek']);
+      assert.ok(Math.abs(inv.totalKc - s.unbilledKc) < 0.01);
+      assert.equal(inv.items.find((i) => i.name === 'Materiál a nákupy')!.description, 'Roura');
+      const bought = inv.workExtras!.purchases;
+      assert.equal(calc.purchasesSplit(inv.items, bought), false);
+      const split = calc.switchPurchases(inv.items, bought, true)!;
+      assert.deepEqual([split.some((i) => i.name === 'Roura'), calc.purchasesSplit(split, bought), calc.invoiceTotal(split)], [true, true, inv.totalKc]);
+      assert.equal(calc.switchPurchases(inv.items.map((i) => ({ ...i, unitPriceKc: 1 })), bought, true), null);
+      assert.deepEqual(calc.missingExtras(inv.items, inv.workExtras), []);
+      assert.deepEqual(calc.missingExtras(split, inv.workExtras), []);
+      assert.deepEqual(calc.missingExtras([], inv.workExtras).map((i) => i.name), ['Roura', 'Písek']);
+      const html = text(invoiceHtml({ ...inv, withWorkLog: true }, { mode: 'print' }));
+      assert.ok(/class="sec".*Práce.*Jízdy.*Doprava · Sklad → Pískovna.*Nákupy.*Roura.*Položky.*Písek/s.test(html) && !/U Mostu|Svačina|D-77/.test(html));
+
+      // hodinová položka patří k odpracovaným hodinám
+      const hours = { purchases: [], items: [{ date: null, name: 'Dozor', quantity: 2, unit: 'h', unitPriceKc: 500, amountKc: 1000 }] };
+      const bill = [...inv.items, ...calc.customInvoiceItems(hours.items)];
+      assert.equal(calc.hoursMismatch(bill, inv.workLog, [], hours), null);
+      assert.equal(calc.remainderFor(bill.slice(0, -1), inv.workLog, [], hours)!.hours, 2);
+
+      const issued = await invoices.issueInvoice({ ...inv, client: { name: 'Odběratel', address: '', ico: '', dic: '' } });
+      assert.deepEqual([(await stats(extra)).unbilledKc, issued.workExtras!.purchases.length], [0, 1]);
+      const e = await entries.listOrderEntries(extra);
+      const roura = e.expenses.find((x) => x.rebill)!;
+      const lunch = e.expenses.find((x) => !x.rebill)!;
+      await assert.rejects(entries.savePurchase(extra, roura, entries.purchaseDraftOf(roura)), /Vyfakturovan/);
+      await assert.rejects(entries.deleteEntry('purchase', roura.id), /Vyfakturovan/);
+      await assert.rejects(entries.deleteEntry('item', e.items[0].id), /Vyfakturovan/);
+      await assert.rejects(entries.deleteEntry('trip', e.trips.find((t) => t.invoiced)!.id), /Vyfakturovan/);
+      // výdaj přepnutý na přeúčtování je k fakturaci
+      await entries.savePurchase(extra, lunch, { ...entries.purchaseDraftOf(lunch), rebill: true });
+      assert.equal((await stats(extra)).unbilledKc, 200);
+      await entries.savePurchase(extra, (await entries.listOrderEntries(extra)).expenses.find((x) => x.id === lunch.id)!, { ...entries.purchaseDraftOf(lunch), rebill: false });
+      await orders.deleteInvoiceBatch((await orders.getOrderDetail(extra))!.batches[0]);
+      assert.ok(Math.abs((await stats(extra)).unbilledKc - s.unbilledKc) < 1e-6);
+    }],
+    ['pevná cena: nákupy a položky se přičítají; volba rozepsání; smazaná zakázka', async () => {
+      const id = await orders.saveOrder(null, { ...base, name: 'Pevná', priceMode: 'fixed', fixedPriceKc: 50000, placeIds: [] });
+      await saveOrderWork(id, null, draft({ date: '2026-12-08', hours: 5 }));
+      await entries.savePurchase(id, null, purchase({ markupPct: 0 }));
+      await entries.savePurchase(id, null, purchase({ markupPct: 0, description: 'Koleno', amountKc: 500 }));
+      await entries.saveCustomItem(id, null, item({ description: 'Odvoz suti', quantity: 1, unit: 'paušál', unitPriceKc: 2000 }));
+      const s = await stats(id);
+      assert.deepEqual([s.billableKc, s.unbilledKc, s.ratesTotalKc], [53500, 53500, 5 * hourRate + 3500]);
+      await db.updateSettings({ invoicePurchasesSplit: true });
+      const inv = await invoices.newInvoice(id);
+      await db.updateSettings({ invoicePurchasesSplit: false });
+      assert.deepEqual(inv.items.map((i) => [i.name, i.unitPriceKc]), [['Pevná', 50000], ['Roura', 1000], ['Koleno', 500], ['Odvoz suti', 2000]]);
+      await orders.deleteOrder(id);
+      assert.deepEqual([(await orders.listOrphanExpenses()).length, (await orders.listOrphanItems()).length], [2, 1]);
+      const ids = { recordIds: [], tripIds: [], expenseIds: (await orders.listOrphanExpenses()).map((x) => x.id), itemIds: (await orders.listOrphanItems()).map((x) => x.id) };
+      await orders.assignToOrder(orderB, ids);
+      assert.deepEqual([(await stats(orderB)).purchasesKc, (await stats(orderB)).items.length], [1500, 1]);
+      for (const x of ids.expenseIds) await entries.deleteEntry('purchase', x);
+      for (const x of ids.itemIds) await entries.deleteEntry('item', x);
+    }],
+    ['migrace v17 -> v18: záloha předem, staré výdaje zůstanou jen nákladem', async () => {
+      await on('stare');
+      const id = await orders.saveOrder(null, { ...base, name: 'Stará', placeIds: [] });
+      await orders.addExpense(id, { date: '2026-12-01', amountKc: 700, description: 'Nafta', category: 'other' });
+      const hash = async () => (await collectRecords({ kind: 'all' }, false)).records.order_expenses.map((r) => r.hash);
+      const before = await hash();
+      const sql = await raw();
+      for (const t of ['trips', 'order_expenses', 'order_items', 'invoices']) for (const p of ['sync', 'log']) for (const k of ['ins', 'upd', 'del', 'uuid']) await sql.execAsync(`DROP TRIGGER IF EXISTS ${p}_${k}_${t}`);
+      for (const [t, cols] of [['trips', 'is_manual from_text to_text'], ['order_expenses', 'shop doc_number paid_by note rebill markup_pct'], ['invoices', 'work_extras_json']]) for (const c of cols.split(' ')) await sql.execAsync(`ALTER TABLE ${t} DROP COLUMN ${c}`);
+      await sql.execAsync('DROP TABLE order_items; DROP TABLE order_trash; PRAGMA user_version = 17');
+      await db.closeDatabaseForRestore();
+      await db.initDb();
+      assert.ok(fs.existsSync(`${root}/stare/dochazka-zaloha-pred-polozkami-zakazek.db`));
+      assert.deepEqual(await hash(), before);
+      const s = await stats(id);
+      assert.deepEqual([s.expensesKc, s.purchasesKc, s.billableKc], [700, 0, 0]);
+      await entries.saveCustomItem(id, null, item());
+      const i = (await entries.listOrderEntries(id)).items[0];
+      await entries.deleteEntry('item', i.id);
+      assert.ok((await (await raw()).getAllAsync("SELECT 1 FROM change_log WHERE table_name = 'order_items'")).length >= 2);
     }]
   );
 

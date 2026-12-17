@@ -30,7 +30,7 @@ import { CHANGE_LOG_TABLE_SQL, changeLogTriggersSql } from './changeLogSchema';
 import { databaseDriver, type Database } from './database';
 import { localDayBounds } from './dayTimeline';
 import { paletteColorAt } from './palette';
-import { SIDE_INCOMES_TABLE_SQL, SYNC_ENTITIES, SYNC_IDENTITY_SQL, SYNC_TABLES_SQL, syncTriggersSql, UUID_SQL } from './syncSchema';
+import { ORDER_ITEMS_TABLE_SQL, SIDE_INCOMES_TABLE_SQL, SYNC_ENTITIES, SYNC_IDENTITY_SQL, SYNC_TABLES_SQL, syncTriggersSql, UUID_SQL } from './syncSchema';
 import type {
   AppSettings,
   CategoryKind,
@@ -225,7 +225,7 @@ async function migrateAddCategoryKind(db: Database): Promise<void> {
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -240,6 +240,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 14) return 'dochazka-zaloha-pred-upravami-1-5.db';
   if (fromVersion === 15) return 'dochazka-zaloha-pred-soukromymi-jizdami.db';
   if (fromVersion === 16) return 'dochazka-zaloha-pred-prilezitostnymi-prijmy.db';
+  if (fromVersion === 17) return 'dochazka-zaloha-pred-polozkami-zakazek.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -311,6 +312,9 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
     await migrateV12InvoiceVersions(db);
     await db.execAsync('PRAGMA user_version = 12');
   }
+  // Sloupce a tabulky v18 dřív: počítají s nimi triggery, které zakládají
+  // už kroky 13, 14 a 16.
+  if (version < 18) await addOrderEntrySchema(db);
   if (version < 13) {
     await migrateV13Sync(db);
     await db.execAsync('PRAGMA user_version = 13');
@@ -343,6 +347,41 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
     await db.execAsync(syncTriggersSql());
     await db.execAsync('PRAGMA user_version = 17');
   }
+  if (version < 18) {
+    // Záznam změn a přenos s novými sloupci (data přidal addOrderEntrySchema).
+    for (const table of ['trips', 'order_expenses', 'settings']) {
+      for (const t of ['ins', 'uuid', 'upd', 'del']) await db.execAsync(`DROP TRIGGER IF EXISTS log_${t}_${table}`);
+    }
+    await db.execAsync(changeLogTriggersSql());
+    await db.execAsync(syncTriggersSql());
+    await db.execAsync('PRAGMA user_version = 18');
+  }
+}
+
+// Migrace v18 - ruční jízdy, nákupy k přeúčtování a vlastní položky zakázky.
+// Jen přidává; dosavadní výdaje zůstávají nákladem (rebill = 0).
+// `order_trash` = koš práce bez polohy: zápis práce se maže natrvalo, tady
+// zůstane k obnovení. Jen místní, nepřenáší se.
+async function addOrderEntrySchema(db: Database): Promise<void> {
+  await addColumnIfMissing(db, 'trips', 'is_manual', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'trips', 'from_text', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'trips', 'to_text', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'order_expenses', 'shop', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'order_expenses', 'doc_number', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'order_expenses', 'paid_by', 'INTEGER');
+  await addColumnIfMissing(db, 'order_expenses', 'note', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'order_expenses', 'rebill', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'order_expenses', 'markup_pct', 'REAL NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'invoices', 'work_extras_json', 'TEXT');
+  await db.execAsync(ORDER_ITEMS_TABLE_SQL);
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS order_trash (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      record_json TEXT NOT NULL,
+      deleted_at TEXT NOT NULL
+    );
+  `);
 }
 
 async function backupDatabase(db: Database, fromVersion: number): Promise<void> {
@@ -1605,6 +1644,8 @@ const SETTINGS_KEYS: { [K in keyof AppSettings]: string } = {
   registryText: 'registry_text',
   reportDayOrder: 'report_day_order',
   invoiceDayOrder: 'invoice_day_order',
+  purchaseMarkupPct: 'purchase_markup_pct',
+  invoicePurchasesSplit: 'invoice_purchases_split',
   invoiceOverdueReminders: 'invoice_overdue_reminders',
   invoiceReminderTemplate: 'invoice_reminder_template',
   sideIncomeEnabled: 'side_income_enabled',
@@ -2098,6 +2139,9 @@ interface TripRow {
   vehicle_source: Trip['vehicleSource'];
   odo_km: number | null;
   edited_after_close: number | null;
+  is_manual: number;
+  from_text: string;
+  to_text: string;
 }
 
 export interface TripWithState extends Trip {
@@ -2144,6 +2188,9 @@ function mapTrip(row: TripRow): TripWithState {
     vehicleSource: row.vehicle_source ?? null,
     odoKm: row.odo_km ?? null,
     editedAfterClose: row.edited_after_close === 1,
+    isManual: row.is_manual === 1,
+    fromText: row.from_text,
+    toText: row.to_text,
   };
 }
 
@@ -2165,12 +2212,12 @@ export async function getLatestVisit(): Promise<VisitWithPlace | null> {
   return row ? mapVisit(row) : null;
 }
 
-// Všechny přejezdy (i smazané - kvůli tomu, aby se ručně smazaný znovu
+// Všechny přejezdy z pobytů (ruční jízdy ne, i smazané - kvůli tomu, aby se ručně smazaný znovu
 // neobjevil) končící po `fromIso`.
 export async function listTripsForReconcile(fromIso: string | null): Promise<TripWithState[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<TripRow>(
-    `SELECT * FROM trips ${fromIso ? 'WHERE end_at >= ?' : ''} ORDER BY start_at`,
+    `SELECT * FROM trips WHERE is_manual = 0 ${fromIso ? 'AND end_at >= ?' : ''} ORDER BY start_at`,
     fromIso ? [fromIso] : []
   );
   return rows.map(mapTrip);
@@ -2254,7 +2301,7 @@ export async function applyTripPlan(plan: {
 export async function listUnloggedTrips(beforeIso: string): Promise<TripWithState[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<TripRow>(
-    'SELECT * FROM trips WHERE is_deleted = 0 AND logged_at IS NULL AND end_at <= ? ORDER BY start_at',
+    'SELECT * FROM trips WHERE is_deleted = 0 AND is_manual = 0 AND logged_at IS NULL AND end_at <= ? ORDER BY start_at',
     [beforeIso]
   );
   return rows.map(mapTrip);
@@ -2309,11 +2356,17 @@ export async function updateTripUserFields(
 ): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    'UPDATE trips SET km_override = ?, is_private = ?, is_business = ?, vehicle_category_id = ?, user_edited = 1 WHERE id = ?',
+    // Ruční jízda jiné km než zadané nemá, bez nich by zůstala na nule.
+    'UPDATE trips SET km_override = COALESCE(?, CASE WHEN is_manual = 1 THEN km_override END), is_private = ?, is_business = ?, vehicle_category_id = ?, user_edited = 1 WHERE id = ?',
     [fields.kmOverride, fields.privacy === 'private' ? 1 : 0, fields.privacy === 'business' ? 1 : 0, fields.vehicleCategoryId, id]
   );
-  // Etapa 7: úprava jízdy v uzavřeném měsíci knihy jízd se vyznačí
-  // (jízda bez vozidla patří výchozímu - stačí uzavřený měsíc kteréhokoli).
+  await markEditedAfterClose(id);
+}
+
+// Etapa 7: úprava jízdy v uzavřeném měsíci knihy jízd se vyznačí
+// (jízda bez vozidla patří výchozímu - stačí uzavřený měsíc kteréhokoli).
+export async function markEditedAfterClose(id: number): Promise<void> {
+  const db = await getDb();
   await db.runAsync(
     `UPDATE trips SET edited_after_close = 1 WHERE id = ? AND EXISTS (
        SELECT 1 FROM logbook_months m WHERE m.month = strftime('%Y-%m', trips.start_at, 'localtime')
@@ -2341,7 +2394,7 @@ export async function discardTripRoute(id: number): Promise<void> {
 export async function listTripsNeedingRoad(limit: number): Promise<TripWithState[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<TripRow>(
-    `SELECT * FROM trips WHERE is_deleted = 0 AND (road_status IS NULL OR road_status = 'pending') AND end_at <= ?
+    `SELECT * FROM trips WHERE is_deleted = 0 AND is_manual = 0 AND (road_status IS NULL OR road_status = 'pending') AND end_at <= ?
      ORDER BY end_at DESC LIMIT ?`,
     [new Date().toISOString(), limit]
   );

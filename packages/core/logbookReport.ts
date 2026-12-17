@@ -42,14 +42,15 @@ function rowsOf(input: LogbookExportInput, forXlsx = false) {
     if (t.isPrivate && !input.includePrivate) continue;
     const marks: string[] = [];
     if (t.odoKm !== null && t.kmOverride === null) marks.push(`upraveno podle tachometru (GPS ${km1(t.baseKm)} km)`);
+    if (t.isManual) marks.push('ruční jízda');
     if (t.editedAfterClose) marks.push('upraveno po uzavření měsíce');
     const odo = input.odometer.get(t.id);
     out.push({
       at: t.startAt,
       cells: [
         dateCs(t.startAt),
-        hm(t.startAt),
-        hm(t.endAt),
+        t.isManual ? '' : hm(t.startAt),
+        t.isManual ? '' : hm(t.endAt),
         t.fromLabel,
         t.toLabel,
         t.purpose,

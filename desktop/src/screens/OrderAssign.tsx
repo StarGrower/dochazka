@@ -6,7 +6,8 @@ import { useEffect, useState } from 'react';
 import { listPlaces } from '../../../packages/core/db';
 import { formatKc, formatNumberCs, formatQuantity, todayIso, toIsoDate } from '../../../packages/core/format';
 import { EXPENSE_LABEL } from '../../../packages/core/orderReport';
-import { assignToOrder, getOrder, listOrphanExpenses, listPeople, listUnassignedRecords, listUnassignedTrips } from '../../../packages/core/orders';
+import { customItemKc, customItemQuantity } from '../../../packages/core/orderStats';
+import { assignToOrder, getOrder, listOrphanExpenses, listOrphanItems, listPeople, listUnassignedRecords, listUnassignedTrips } from '../../../packages/core/orders';
 import type { Order } from '../../../packages/core/types';
 import { ask } from '../dialog';
 import { Select, type Option } from '../fields';
@@ -15,7 +16,7 @@ import { Icon } from '../ui';
 interface Item {
   key: string;
   date: string;
-  kind: 'Práce' | 'Přejezd' | 'Výdaj';
+  kind: 'Práce' | 'Přejezd' | 'Výdaj' | 'Položka';
   text: string;
   place: string;
   places: string[]; // pro filtr
@@ -36,15 +37,16 @@ export default function OrderAssign({ orderId, onDone, onError }: { orderId: num
 
   useEffect(() => {
     (async () => {
-      const [o, records, trips, expenses, places, people] = await Promise.all([getOrder(orderId), listUnassignedRecords(), listUnassignedTrips(), listOrphanExpenses(), listPlaces(true), listPeople(true)]);
+      const [o, records, trips, expenses, custom, places, people] = await Promise.all([getOrder(orderId), listUnassignedRecords(), listUnassignedTrips(), listOrphanExpenses(), listOrphanItems(), listPlaces(true), listPeople(true)]);
       const placeName = (id: number | null) => (id === null ? 'bez místa' : places.find((p) => p.id === id)?.name ?? 'smazané místo');
       const personName = (id: number) => people.find((p) => p.id === id)?.name ?? '?';
       setOrder(o);
       if (o && (o.dateFrom || o.dateTo)) setPeriod('zakazka');
       setItems([
         ...records.map((r): Item => ({ key: `r${r.id}`, date: r.date, kind: 'Práce', text: `${r.categoryName} ${formatQuantity(r.quantity, r.unit)}${r.manualNone ? ' (ručně bez zakázky)' : ''}`, place: placeName(r.placeId), places: [placeName(r.placeId)], person: personName(r.workerId), value: formatKc(r.amountKc), manualNone: r.manualNone })),
-        ...trips.map((t): Item => ({ key: `t${t.id}`, date: toIsoDate(new Date(t.startAt)), kind: 'Přejezd', text: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`, place: `${placeName(t.fromPlaceId)} → ${placeName(t.toPlaceId)}`, places: [placeName(t.fromPlaceId), placeName(t.toPlaceId)], person: personName(t.driverId) + (t.isPrivate ? ' · zatím soukromá' : ''), value: '', manualNone: false })),
+        ...trips.map((t): Item => ({ key: `t${t.id}`, date: toIsoDate(new Date(t.startAt)), kind: 'Přejezd', text: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`, place: `${t.fromText || placeName(t.fromPlaceId)} → ${t.toText || placeName(t.toPlaceId)}`, places: [placeName(t.fromPlaceId), placeName(t.toPlaceId)], person: personName(t.driverId) + (t.isPrivate ? ' · zatím soukromá' : ''), value: '', manualNone: false })),
         ...expenses.map((e): Item => ({ key: `e${e.id}`, date: e.date, kind: 'Výdaj', text: `${EXPENSE_LABEL[e.category]} ${e.description}`, place: `ze smazané zakázky ${e.orderName}`, places: [], person: '', value: formatKc(e.amountKc), manualNone: false })),
+        ...custom.map((i): Item => ({ key: `p${i.id}`, date: i.date ?? '', kind: 'Položka', text: `${i.description} ${customItemQuantity(i)}`, place: `ze smazané zakázky ${i.orderName}`, places: [], person: '', value: formatKc(customItemKc(i)), manualNone: false })),
       ].sort((a, b) => b.date.localeCompare(a.date)));
     })().catch(onError);
   }, [orderId, onError]);
@@ -55,7 +57,7 @@ export default function OrderAssign({ orderId, onDone, onError }: { orderId: num
     return toIsoDate(new Date(y, m - 1 + shift, 1)).slice(0, 7);
   };
   const inPeriod = (d: string) =>
-    period === 'zakazka' ? d >= (order.dateFrom ?? '') && d <= (order.dateTo ?? '9999') : period === 'tento' ? d.startsWith(month(0)) : period === 'minuly' ? d.startsWith(month(-1)) : true;
+    period === 'zakazka' ? !d || (d >= (order.dateFrom ?? '') && d <= (order.dateTo ?? '9999')) : period === 'tento' ? d.startsWith(month(0)) : period === 'minuly' ? d.startsWith(month(-1)) : true;
   const visible = items.filter((i) => (!kind || i.kind === kind) && inPeriod(i.date) && (!place || i.places.includes(place)) && (!person || i.person === person));
   const all = visible.length > 0 && visible.every((i) => selected.has(i.key));
   const options = (values: string[], any: string): Option[] => [['', any], ...[...new Set(values)].filter(Boolean).sort((a, b) => a.localeCompare(b, 'cs')).map((v): Option => [v, v])];
@@ -70,7 +72,7 @@ export default function OrderAssign({ orderId, onDone, onError }: { orderId: num
     const manual = chosen.filter((i) => i.manualNone).length;
     if (manual > 0 && !(await ask({ title: 'Přiřadit i ručně vyřazené?', text: `Vybrané položky s ručně nastaveným „bez zakázky“: ${manual}.`, yes: 'Přiřadit' }))) return;
     const ids = (p: string) => chosen.filter((i) => i.key.startsWith(p)).map((i) => Number(i.key.slice(1)));
-    await assignToOrder(orderId, { recordIds: ids('r'), tripIds: ids('t'), expenseIds: ids('e') });
+    await assignToOrder(orderId, { recordIds: ids('r'), tripIds: ids('t'), expenseIds: ids('e'), itemIds: ids('p') });
     onDone();
   };
 
@@ -99,7 +101,7 @@ export default function OrderAssign({ orderId, onDone, onError }: { orderId: num
             {visible.map((i) => (
               <tr key={i.key} onClick={() => toggle([i.key], !selected.has(i.key))}>
                 <td><input type="checkbox" className="check" aria-label={`Vybrat ${i.kind} ${cz(i.date)}`} checked={selected.has(i.key)} onClick={(e) => e.stopPropagation()} onChange={(e) => toggle([i.key], e.target.checked)} /></td>
-                <td>{cz(i.date)}</td><td className="soft">{i.kind}</td><td><b>{i.text}</b></td><td className="soft">{i.place}</td><td className="soft">{i.person}</td><td className="r">{i.value}</td>
+                <td>{i.date && cz(i.date)}</td><td className="soft">{i.kind}</td><td><b>{i.text}</b></td><td className="soft">{i.place}</td><td className="soft">{i.person}</td><td className="r">{i.value}</td>
               </tr>
             ))}
           </tbody>

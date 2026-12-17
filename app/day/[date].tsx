@@ -64,6 +64,7 @@ import {
 } from '@/lib/format';
 import { geocodeKey, nearLocalityLabel, resolveLocalities } from '@/lib/geocode';
 import { holidayName, isWeekend } from '@/lib/holidays';
+import { MANUAL_TRIP_LABEL } from '@/lib/orderEntries';
 import { NO_LOCATION_LABEL } from '@/lib/orderWork';
 import { getTripsForDay } from '@/lib/tripKind';
 import { tripKm } from '@/lib/tripPlan';
@@ -209,6 +210,7 @@ export default function DayDetailScreen() {
   // --- přejezdy (etapa 3) ---
 
   // Přejezd k řádku "Přejezd" v průběhu dne = největší časový překryv.
+  const manualTrips = trips.filter((t) => t.isManual); // bez času, do průběhu dne nepatří
   const tripForTravel = (fromMs: number, toMs: number): TripWithState | null => {
     let best: { trip: TripWithState; overlap: number } | null = null;
     for (const trip of trips) {
@@ -552,6 +554,7 @@ export default function DayDetailScreen() {
   };
 
   const tripTitle = (trip: Trip): string => {
+    if (trip.isManual) return `${trip.fromText} → ${trip.toText} · ${MANUAL_TRIP_LABEL}`;
     const nameOf = (placeId: number | null) =>
       placeId === null ? 'neznámé místo' : (visits.find((v) => v.placeId === placeId)?.placeName ?? 'místo');
     return `${msToHHMM(Date.parse(trip.startAt))}–${msToHHMM(Date.parse(trip.endAt))} · ${nameOf(trip.fromPlaceId)} → ${nameOf(trip.toPlaceId)}`;
@@ -850,6 +853,15 @@ export default function DayDetailScreen() {
                 );
               })
             )}
+            {manualTrips.map((trip) => (
+              <TouchableOpacity key={trip.id} style={[styles.travelRow, selectedKey === `trip-${trip.id}` && styles.travelRowSelected]} onPress={() => setTripEditTarget(trip)}>
+                <View style={[styles.travelLine, trip.isPrivate && styles.travelLinePrivate]} />
+                <Text style={styles.travelText}>
+                  {[tripTitle(trip), `${formatNumberCs(Math.round(tripKm(trip) * 10) / 10)} km`, trip.isPrivate ? 'soukromá' : (tripOrderName(trip) ?? 'bez zakázky'), trip.purpose.trim()].filter(Boolean).join(' · ')}
+                </Text>
+                <Text style={styles.editChip}>upravit</Text>
+              </TouchableOpacity>
+            ))}
 
             <TouchableOpacity
               style={[styles.addRowButton, stays.length === 0 && styles.addRowButtonDisabled]}

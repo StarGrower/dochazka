@@ -8,7 +8,7 @@
 
 import { compareStart } from './dayOrder';
 import { formatQuantity } from './format';
-import type { InvoiceCarry, InvoiceItem, InvoiceRemainder, RateUnit, WorkLogRow } from './types';
+import type { InvoiceCarry, InvoiceItem, InvoiceRemainder, RateUnit, WorkExtras, WorkLogRow } from './types';
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -96,6 +96,8 @@ export interface WorkSource {
   unit: RateUnit;
   amountKc: number; // včetně příplatku
   start?: string | null; // začátek HH:MM (pořadí uvnitř dne), null = neznámý
+  trip?: true; // jízda: vlastní část výpisu
+  detail?: string; // odkud → kam (ruční jízda má vlastní řádek)
 }
 
 // Řádek za den × druh práce × pracovník × jednotka, seřazeno podle data a
@@ -104,8 +106,8 @@ export function buildWorkLog(sources: WorkSource[]): WorkLogRow[] {
   const map = new Map<string, WorkLogRow>();
   const starts = new Map<WorkLogRow, string | null>();
   for (const s of sources) {
-    const key = [s.date, s.work, s.worker, s.unit].join('\u0001');
-    const row = map.get(key) ?? { date: s.date, work: s.work, worker: s.worker, quantity: 0, unit: s.unit, amountKc: 0 };
+    const key = [s.date, s.work, s.worker, s.unit, s.trip ?? '', s.detail ?? ''].join('\u0001');
+    const row: WorkLogRow = map.get(key) ?? { date: s.date, work: s.work, worker: s.worker, quantity: 0, unit: s.unit, amountKc: 0, ...(s.trip ? { trip: s.trip } : {}), ...(s.detail ? { detail: s.detail } : {}) };
     row.quantity += s.quantity;
     row.amountKc += s.amountKc;
     map.set(key, row);
@@ -213,13 +215,72 @@ export function itemsFromWork(rows: WorkSource[], description: string, fixed: { 
     .map((i) => ({ name: i.name, description: i.description, quantity: round2(i.quantity), unit: i.unit, unitPriceKc: i.unitPriceKc }));
 }
 
+// --- nákupy a vlastní položky zakázky ---
+
+export const PURCHASES_ITEM = 'Materiál a nákupy';
+
+// Nákupy na faktuře: jedna položka (názvy nákupů v popisu), nebo každý zvlášť.
+export function purchaseItems(purchases: WorkExtras['purchases'], split: boolean): InvoiceItem[] {
+  if (purchases.length === 0) return [];
+  if (split) return purchases.map((p) => ({ name: p.name, description: czDate(p.date), quantity: 1, unit: 'ks', unitPriceKc: p.amountKc }));
+  return [{ name: PURCHASES_ITEM, description: purchases.map((p) => p.name).join(', '), quantity: 1, unit: 'paušál', unitPriceKc: round2(purchases.reduce((s, p) => s + p.amountKc, 0)) }];
+}
+export const customInvoiceItems = (items: WorkExtras['items']): InvoiceItem[] =>
+  items.map((i) => ({ name: i.name, description: i.date ? czDate(i.date) : '', quantity: i.quantity, unit: i.unit, unitPriceKc: i.unitPriceKc }));
+
+const sameItem = (a: InvoiceItem, b: InvoiceItem) => a.name === b.name && a.description === b.description && a.quantity === b.quantity && a.unit === b.unit && Math.abs(a.unitPriceKc - b.unitPriceKc) < 0.005;
+
+// Přepnutí rozepsání: vymění jen nezměněné předvyplněné položky.
+// null = nákupy v položkách jsou upravené nebo chybí, nejde přepnout.
+export function switchPurchases<T extends InvoiceItem>(items: T[], purchases: WorkExtras['purchases'], split: boolean): (T | InvoiceItem)[] | null {
+  const from = purchaseItems(purchases, !split);
+  if (from.length === 0) return null;
+  const used = new Set<T>();
+  for (const f of from) {
+    const hit = items.find((i) => !used.has(i) && sameItem(i, f));
+    if (!hit) return null;
+    used.add(hit);
+  }
+  const at = items.findIndex((i) => used.has(i));
+  return items.flatMap((i, k): (T | InvoiceItem)[] => (k === at ? purchaseItems(purchases, split) : used.has(i) ? [] : [i]));
+}
+
+// Jak jsou nákupy na faktuře teď: true = rozepsané, false = jedna položka,
+// null = upravené nebo chybí.
+export function purchasesSplit(items: InvoiceItem[], purchases: WorkExtras['purchases']): boolean | null {
+  if (switchPurchases(items, purchases, true)) return false;
+  return switchPurchases(items, purchases, false) ? true : null;
+}
+
+// Nákupy a položky zakázky, které na faktuře (podle názvu) nejsou - vystavením
+// by se přesto označily jako vyfakturované.
+export function missingExtras(items: InvoiceItem[], extras: WorkExtras | null | undefined): InvoiceItem[] {
+  if (!extras) return [];
+  const names = items.map((i) => i.name.trim());
+  const summed = items.filter((i) => i.name.trim() === PURCHASES_ITEM).flatMap((i) => i.description.split(', ').map((x) => x.trim()));
+  const covered = (pool: string[], name: string) => {
+    const at = pool.indexOf(name);
+    if (at >= 0) pool.splice(at, 1);
+    return at >= 0;
+  };
+  // název nákupu sám může mít čárku, proto po částech
+  const inSummed = (name: string) => name.split(', ').every((part) => covered(summed, part.trim()));
+  return [
+    ...purchaseItems(extras.purchases.filter((p) => !inSummed(p.name) && !covered(names, p.name)), true),
+    ...customInvoiceItems(extras.items.filter((i) => !covered(names, i.name))),
+  ];
+}
+
+const hourItems = (extras: WorkExtras | null | undefined) => (extras?.items ?? []).filter((i) => i.unit === 'h');
+
 // Žluté upozornění: hodiny v položkách (jednotka h) ≠ odpracované hodiny
 // (výpis prací + převzaté zbytky dřívějších faktur). Bez hodinových položek
 // (pevná cena, paušál) se nehlídá.
-export function hoursMismatch(items: InvoiceItem[], workLog: WorkLogRow[] | null, carries: InvoiceCarry[] = []): { itemHours: number; workHours: number } | null {
+// Vlastní položky zakázky v hodinách patří k odpracovaným.
+export function hoursMismatch(items: InvoiceItem[], workLog: WorkLogRow[] | null, carries: InvoiceCarry[] = [], extras: WorkExtras | null = null): { itemHours: number; workHours: number } | null {
   if (!workLog || !items.some((i) => i.unit === 'h')) return null;
   const itemHours = round2(items.filter((i) => i.unit === 'h').reduce((s, i) => s + i.quantity, 0));
-  const workHours = round2(workLog.filter((r) => r.unit === 'hour').reduce((s, r) => s + r.quantity, 0) + carries.reduce((s, c) => s + c.hours, 0));
+  const workHours = round2(workLog.filter((r) => r.unit === 'hour').reduce((s, r) => s + r.quantity, 0) + carries.reduce((s, c) => s + c.hours, 0) + hourItems(extras).reduce((s, i) => s + i.quantity, 0));
   return Math.abs(itemHours - workHours) > 0.001 ? { itemHours, workHours } : null;
 }
 
@@ -229,12 +290,12 @@ export const carryKc = (c: Pick<InvoiceCarry, 'hours' | 'rateKc'>) => round2(c.h
 
 // Fakturuje se méně hodin, než je odpracováno -> zbytek (hodiny, průměrná
 // hodinová sazba, druh práce). null = nic nezbývá.
-export function remainderFor(items: InvoiceItem[], workLog: WorkLogRow[] | null, carries: InvoiceCarry[] = []): Omit<InvoiceRemainder, 'mode'> | null {
-  const m = hoursMismatch(items, workLog, carries);
+export function remainderFor(items: InvoiceItem[], workLog: WorkLogRow[] | null, carries: InvoiceCarry[] = [], extras: WorkExtras | null = null): Omit<InvoiceRemainder, 'mode'> | null {
+  const m = hoursMismatch(items, workLog, carries, extras);
   if (!m || m.itemHours >= m.workHours) return null;
   const hourRows = (workLog ?? []).filter((r) => r.unit === 'hour');
-  const amount = hourRows.reduce((s, r) => s + r.amountKc, 0) + carries.reduce((s, c) => s + carryKc(c), 0);
-  const works = new Set([...hourRows.map((r) => r.work), ...carries.map((c) => c.work)]);
+  const amount = hourRows.reduce((s, r) => s + r.amountKc, 0) + carries.reduce((s, c) => s + carryKc(c), 0) + hourItems(extras).reduce((s, i) => s + i.amountKc, 0);
+  const works = new Set([...hourRows.map((r) => r.work), ...carries.map((c) => c.work), ...hourItems(extras).map((i) => i.name)]);
   return { hours: round2(m.workHours - m.itemHours), rateKc: round2(amount / m.workHours), work: works.size === 1 ? [...works][0] : 'Práce' };
 }
 

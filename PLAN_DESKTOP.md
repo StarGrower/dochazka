@@ -397,7 +397,7 @@ základ). Výpočty jsou v `packages/core`, ať mobil i PC počítají stejně. 
   a hlavička `Permissions-Policy: geolocation=()` v `tauri.conf.json`.
 
 **2 · Práce v zakázce bez polohy** (mobil + PC)
-- Detail zakázky → „+ Přidat práci“: datum, čas od–do nebo jen hodiny, práce /
+- Detail zakázky → „+ Přidat“ → Práce (od v18 i Jízda, Nákup / výdaj a Položka): datum, čas od–do nebo jen hodiny, práce /
   stroj, kdo, poznámka. Bez místa a trasy.
 - Všude se počítá jako běžná práce: zakázka, Nevyfakturováno, výkazy, faktury
   a výpis prací, kalendář. V detailu dne označení „ruční záznam bez polohy“.

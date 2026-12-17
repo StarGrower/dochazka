@@ -39,7 +39,7 @@ export interface ImportPreview {
 
 export const KIND: Record<string, string> = {
   people: 'Pracovník', machine_templates: 'Šablona stroje', work_categories: 'Stroj / práce', places: 'Místo', clients: 'Odběratel', orders: 'Zakázka',
-  invoice_batches: 'Podklad k faktuře', order_expenses: 'Výdaj', day_notes: 'Poznámka ke dni', day_work_records: 'Zápis práce', visits: 'Pobyt', trips: 'Přejezd',
+  invoice_batches: 'Podklad k faktuře', order_expenses: 'Výdaj', order_items: 'Položka zakázky', day_notes: 'Poznámka ke dni', day_work_records: 'Zápis práce', visits: 'Pobyt', trips: 'Přejezd',
   photos: 'Fotka', service_items: 'Servisní položka', service_records: 'Servisní záznam', defects: 'Závada', fuel_entries: 'Tankování', fuel_stock_moves: 'Zásoba nafty',
   counter_readings: 'Stav počitadla', logbook_gaps: 'Kniha jízd – mezera', logbook_months: 'Kniha jízd – uzavřený měsíc', place_suggestions: 'Návrh pro místo',
   invoices: 'Faktura', settings: 'Nastavení', side_incomes: 'Příležitostný příjem',
@@ -55,6 +55,7 @@ export const FIELD: Record<string, string> = {
   rate_day_kc: 'Sazba za den', rate_km_kc: 'Sazba za km', color: 'Barva', price_total_kc: 'Cena', invoice_batch_id: 'Vyfakturováno', price_mode: 'Cena zakázky', payment: 'Platba', category: 'Druh',
   billable: 'Fakturovat', default_unit: 'Výchozí jednotka', weekend_pct: 'Víkend %', holiday_pct: 'Svátek %', plate: 'SPZ', counter_unit: 'Počitadlo', is_home: 'Domov',
   fueled_at: 'Tankováno', counter_value: 'Stav počitadla', done_at: 'Provedeno', work_done: 'Práce', material: 'Materiál', done_by: 'Provedl', severity: 'Závažnost',
+  shop: 'Obchod', doc_number: 'Číslo dokladu', paid_by: 'Kdo platil', rebill: 'Přeúčtovat', markup_pct: 'Přirážka %', unit_price_kc: 'Cena za jednotku', from_text: 'Odkud', to_text: 'Kam',
   resolved_at: 'Vyřešeno', resolution_note: 'Řešení', month: 'Měsíc', no_location: 'Bez polohy', payer: 'Pro koho', work: 'Popis práce',
 };
 
@@ -62,7 +63,7 @@ export const STATUS: Record<string, string> = {
   draft: 'koncept', issued: 'vystavená', paid: 'zaplacená', cancelled: 'zrušená', preparing: 'připravuje se', running: 'běží', done: 'dokončená', invoiced: 'vyfakturovaná',
 };
 
-const DAY_COLUMN: Record<string, string> = { day_work_records: 'date', day_notes: 'date', order_expenses: 'date', visits: 'start_at', trips: 'start_at', fuel_entries: 'fueled_at', side_incomes: 'date' };
+const DAY_COLUMN: Record<string, string> = { day_work_records: 'date', day_notes: 'date', order_expenses: 'date', order_items: 'date', visits: 'start_at', trips: 'start_at', fuel_entries: 'fueled_at', side_incomes: 'date' };
 // Den je "nový", když v něm u mě nic z toho nebylo.
 const DAY_TABLES = ['day_work_records', 'day_notes', 'visits', 'trips'];
 
@@ -94,7 +95,7 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
     if (Array.isArray(v)) return String(v.length);
     if (typeof v === 'object') return 'jiné';
     if (col === 'status') return STATUS[String(v)] ?? String(v);
-    if (/^(is_|no_location$)/.test(col)) return v ? 'ano' : 'ne';
+    if (/^(is_|rebill$|no_location$)/.test(col)) return v ? 'ano' : 'ne';
     if (/_kc$/.test(col)) return formatKc(Number(v));
     if (/^(road_)?distance_m$/.test(col)) return `${formatNumberCs(Number(v) / 1000)} km`;
     if (/_at$/.test(col)) return `${new Date(String(v)).toLocaleDateString('cs-CZ')} ${time(v)}`;
@@ -113,7 +114,7 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
         return `${name('places', d.place_id) || 'Neznámé místo'} ${time(d.start_at)} – ${d.end_at ? time(d.end_at) : 'probíhá'}`;
       case 'trips': {
         const km = d.km_override ?? Number(d.road_distance_m ?? d.distance_m) / 1000;
-        return `${name('places', d.from_place_id) || '?'} → ${name('places', d.to_place_id) || '?'} · ${formatNumberCs(Math.round(Number(km) * 10) / 10)} km`;
+        return `${name('places', d.from_place_id) || d.from_text || '?'} → ${name('places', d.to_place_id) || d.to_text || '?'} · ${formatNumberCs(Math.round(Number(km) * 10) / 10)} km`;
       }
       case 'day_notes':
         return shorten(String(d.note)) || 'prázdná poznámka';
@@ -121,6 +122,8 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
         return `${d.status === 'draft' ? 'Koncept' : String(d.number)} · ${formatKc(Number(d.total_kc))} · ${STATUS[String(d.status)] ?? ''}`;
       case 'order_expenses':
         return `${String(d.description) || 'Výdaj'} · ${formatKc(Number(d.amount_kc))}`;
+      case 'order_items':
+        return `${String(d.description)} · ${formatNumberCs(Number(d.quantity))} ${String(d.unit)} × ${formatKc(Number(d.unit_price_kc))}`;
       case 'side_incomes':
         return [String(d.payer), String(d.work), formatKc(Number(d.amount_kc))].filter(Boolean).join(' · ');
       case 'fuel_entries':

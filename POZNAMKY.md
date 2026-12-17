@@ -233,7 +233,7 @@ opakovaně bez chyb, uuid u všech řádků, trigger u nového řádku.
   "Automaticky podle místa → X" / zakázka / "Bez zakázky".
 - **Vyfakturovaná položka** (i v jiné zakázce) se nepřeřazuje - jen
   upozornění (rozhodnutí uživatele); hromadné přiřazení ji nenabízí.
-- **Detail zakázky → "Přidat nepřiřazenou práci"** (`app/order/assign.tsx`):
+- **Detail zakázky → „+ Přidat“ → „Vybrat už zapsanou práci bez zakázky“** (`app/order/assign.tsx`):
   položky / přejezdy / výdaje (výdaje = ze smazaných zakázek, výdaj má
   zakázku vždy) s filtrem období, místa a pracovníka; přiřazení ručně.
 - **NETRIVIÁLNÍ ROZHODNUTÍ - nové místo zakázky:** dřívější práce na nově
@@ -1702,3 +1702,13 @@ pak navážu etapou 2 (uložená místa).
 - Protože většina balíčků příjmy nemá, vede se pro ně vlastní pořadí (`syncPeers.ts`, kanál `prijmy`). Obecné „načetli můj balíček“ by tu lhalo.
 - Zapnutí sekce a zámek jsou nastavení zařízení, přenáší se jen hranice. Zámek: telefon `authenticateOwner` (Face ID, jinak kód telefonu), počítač vlastní heslo a záchranný kód (`LockPanel.tsx`, stejný jako zámek appky, klíč `zamek-prijmy|osoba`). Databázi nešifruje.
 - Výchozí hranice 30 000 Kč je jen předvyplněná hodnota, u pole je „ověř aktuální výši“.
+
+## Rozklik a ruční záznamy v zakázce (migrace v18)
+- **Rozklik řádku zakázky** (`packages/core/orderItems.ts`): součet záznamů musí přesně sedět s řádkem v `orderStats.ts`, hlídá to test. Nový druh řádku v „K fakturaci“ = doplnit obojí.
+- **„+ Přidat“** (`packages/core/orderEntries.ts`; telefon `components/OrderEntrySheet.tsx`, počítač `desktop/src/OrderEntry.tsx`): práce, ruční jízda, nákup / výdaj, vlastní položka. Na telefonu je všechno v jednom okně zespodu, protože iOS neumí jedno zavřít a ve stejnou chvíli otevřít druhé.
+- **Ruční jízda** je řádek `trips` s `is_manual = 1` (začátek = konec = poledne, km v `km_override`, místa jako text). Přepočet pobytů, dopočet po silnici a hlídání výpadků GPS ji musí vynechat, jinak by ji smazaly.
+- **Nákup** je rozšířený výdaj (`order_expenses`). `rebill = 0` mají všechny výdaje z doby před v18, aby se staré zakázky samy nezdražily. Zákazník nikdy nevidí obchod, číslo dokladu ani přirážku.
+- **Pevná cena**: nákupy k přeúčtování a vlastní položky se k ní přičítají. S filtrem osoby se nákupy, výdaje a položky nepočítají.
+- **Koš**: jízdy, nákupy a položky mají `deleted_at` a přenáší se. Smazaná práce bez polohy je jen v místní tabulce `order_trash`, obnovit ji jde jen na zařízení, kde se smazala.
+- Výkaz za období ukazuje ruční práci a jízdy, nákupy a položky ne (patří zakázce, ne dni).
+- Databázi v18 neotevře starší appka: aktualizovat telefon i počítač.

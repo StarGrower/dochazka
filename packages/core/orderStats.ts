@@ -5,11 +5,14 @@
 // - položky práce: sazba a příplatek uložené v okamžiku zápisu
 // - přejezdy na místa zakázky: km × sazba Kč/km vozidla (jen přejezdy,
 //   jejichž km ještě nejsou v Práci a strojích - jinak by se počítaly 2×)
-// - pevná cena: k fakturaci = pevná cena (rozpis jen pro informaci)
+// - pevná cena: k fakturaci = pevná cena (rozpis jen pro informaci) + nákupy
+//   k přeúčtování a vlastní položky, ty se k ní vždycky přičítají
+// - nákup je vždycky náklad; s přeúčtováním je navíc v „K fakturaci“
 // - servis se do nákladů NEPOČÍTÁ (zadání)
 
-import type { ExpenseCategory, OrderPriceMode, RateUnit } from './types';
-import { formatQuantity } from './format';
+import type { CustomItem, ExpenseCategory, OrderExpense, OrderPriceMode, RateUnit } from './types';
+import { formatNumberCs, formatQuantity } from './format';
+import { round2 } from './invoiceCalc';
 
 export interface StatsRecord {
   categoryId: number;
@@ -36,7 +39,23 @@ export interface StatsExpense {
   amountKc: number;
   category: ExpenseCategory;
   date: string;
+  billKc?: number; // kolik se přeúčtuje (0 = jen náklad)
+  invoiceBatchId?: number | null;
 }
+
+export interface StatsItem {
+  id: number;
+  description: string;
+  quantity: number;
+  unit: string;
+  unitPriceKc: number;
+  invoiceBatchId: number | null;
+}
+
+// Částka nákupu pro zákazníka: doklad + přirážka; 0 = nepřeúčtuje se.
+export const purchaseBillKc = (e: Pick<OrderExpense, 'amountKc' | 'rebill' | 'markupPct'>) => (e.rebill ? round2(e.amountKc * (1 + e.markupPct / 100)) : 0);
+export const customItemKc = (i: Pick<CustomItem, 'quantity' | 'unitPriceKc'>) => round2(i.quantity * i.unitPriceKc);
+export const customItemQuantity = (i: Pick<CustomItem, 'quantity' | 'unit'>) => `${formatNumberCs(i.quantity)} ${i.unit}`;
 
 export interface OrderStatsInput {
   priceMode: OrderPriceMode;
@@ -45,6 +64,7 @@ export interface OrderStatsInput {
   records: StatsRecord[];
   trips: StatsTrip[];
   expenses: StatsExpense[];
+  items?: StatsItem[];
   fuelCostKc: number;
   fuelLiters: number;
   invoicedKc: number; // součet vystavených podkladů
@@ -56,7 +76,12 @@ export interface OrderStats {
   lines: { categoryId: number; name: string; color: string; quantityLabel: string; amountKc: number }[];
   km: number;
   kmAmountKc: number;
-  ratesTotalKc: number; // podle ceníku (práce + km)
+  purchasesKc: number; // nákupy k přeúčtování
+  purchaseCount: number;
+  items: { id: number; name: string; quantityLabel: string; amountKc: number }[]; // vlastní položky
+  extrasKc: number; // nákupy k přeúčtování + položky
+  unbilledExtrasKc: number;
+  ratesTotalKc: number; // podle ceníku (práce + km + nákupy + položky)
   billableKc: number; // k fakturaci celkem (pevná cena / podle ceníku)
   unbilledKc: number; // ještě nevyfakturováno
   hours: number;
@@ -138,10 +163,18 @@ export function computeOrderStats(input: OrderStatsInput): OrderStats {
     }))
     .sort((a, b) => b.amountKc - a.amountKc);
 
-  const ratesTotalKc = lines.reduce((s, l) => s + l.amountKc, 0) + kmAmountKc;
+  const purchases = input.expenses.filter((e) => (e.billKc ?? 0) > 0);
+  const purchasesKc = purchases.reduce((s, e) => s + (e.billKc ?? 0), 0);
+  const items = input.items ?? [];
+  const extrasKc = purchasesKc + items.reduce((s, i) => s + customItemKc(i), 0);
+  const unbilledExtrasKc =
+    purchases.filter((e) => (e.invoiceBatchId ?? null) === null).reduce((s, e) => s + (e.billKc ?? 0), 0) +
+    items.filter((i) => i.invoiceBatchId === null).reduce((s, i) => s + customItemKc(i), 0);
+
+  const ratesTotalKc = lines.reduce((s, l) => s + l.amountKc, 0) + kmAmountKc + extrasKc;
   const fixed = input.priceMode === 'fixed' && input.fixedPriceKc !== null;
-  const billableKc = fixed ? (input.fixedPriceKc as number) : ratesTotalKc;
-  const unbilledKc = fixed ? Math.max(0, billableKc - input.invoicedKc) : unbilledRates;
+  const billableKc = fixed ? (input.fixedPriceKc as number) + extrasKc : ratesTotalKc;
+  const unbilledKc = fixed ? Math.max(0, billableKc - input.invoicedKc) : unbilledRates + unbilledExtrasKc;
 
   const expenseMap = new Map<ExpenseCategory, number>();
   for (const e of input.expenses) expenseMap.set(e.category, (expenseMap.get(e.category) ?? 0) + e.amountKc);
@@ -153,6 +186,11 @@ export function computeOrderStats(input: OrderStatsInput): OrderStats {
     lines,
     km,
     kmAmountKc,
+    purchasesKc,
+    purchaseCount: purchases.length,
+    items: items.map((i) => ({ id: i.id, name: i.description, quantityLabel: customItemQuantity(i), amountKc: customItemKc(i) })),
+    extrasKc,
+    unbilledExtrasKc,
     ratesTotalKc,
     billableKc,
     unbilledKc,

@@ -9,6 +9,7 @@ import { buildDayTimeline, localDayBounds, type TimelineStay } from '../../../pa
 import { formatDayLong, formatHodiny, formatKc, formatNumberCs, UNIT_RATE_LABEL, UNIT_SHORT } from '../../../packages/core/format';
 import { holidayName } from '../../../packages/core/holidays';
 import { autoOrderFor } from '../../../packages/core/orders';
+import { MANUAL_TRIP_LABEL } from '../../../packages/core/orderEntries';
 import { NO_LOCATION_LABEL } from '../../../packages/core/orderWork';
 import { formatDurationHM } from '../../../packages/core/stayProposal';
 import { privacyNow } from '../../../packages/core/tripKind';
@@ -285,10 +286,10 @@ export default function Day({ date, profile, focus, backLabel, onDate, onBack, o
   const homes = new Set(stays.filter((s) => s.visit.placeIsHome).map((s) => s.visit.placeId));
   const tripRow = (t: TripDraft | null, from: number, to: number) => {
     const o = t?.original;
-    const name = o && o.toPlaceId !== null && homes.has(o.toPlaceId) ? 'Domů' : o && o.fromPlaceId !== null && homes.has(o.fromPlaceId) ? 'Z domova' : 'Přejezd';
+    const name = o?.isManual ? `${o.fromText} → ${o.toText}` : o && o.toPlaceId !== null && homes.has(o.toPlaceId) ? 'Domů' : o && o.fromPlaceId !== null && homes.has(o.fromPlaceId) ? 'Z domova' : 'Přejezd';
     const ms = o ? Date.parse(o.endAt) - Date.parse(o.startAt) : to - from;
     const estimate = o?.isEstimate && t!.km === null ? '≈ ' : '';
-    const text = [name, t && `${estimate}${formatNumberCs(Math.round(kmOf(t) * 10) / 10)} km`, formatDurationHM(ms), t && privateTrip(t) && 'soukromá jízda'].filter(Boolean).join(' · ');
+    const text = [name, t && `${estimate}${formatNumberCs(Math.round(kmOf(t) * 10) / 10)} km`, o?.isManual ? MANUAL_TRIP_LABEL : formatDurationHM(ms), o?.isManual && o.purpose, t && privateTrip(t) && 'soukromá jízda'].filter(Boolean).join(' · ');
     if (!t || !o) return <div className="trip" key={`t${from}`}><i />{text}</div>;
     const key = `t${o.id}`;
     if (t.deleted) return <div className="trip" key={key}><i /><s>{text}</s><button className="link" style={{ flex: 'none' }} onClick={() => setTrip(o.id, { deleted: false })}>Vrátit</button></div>;
@@ -348,6 +349,7 @@ export default function Day({ date, profile, focus, backLabel, onDate, onBack, o
     );
   });
   const rest = draft.records.filter((r) => !shown.has(r.key));
+  const manualTrips = draft.trips.filter((t) => t.original.isManual); // bez času, do průběhu dne nepatří
   const holiday = holidayName(date);
   const mine = draft.records.filter((r) => !r.deleted && r.workerId === ME_ID && r.unit === 'hour').reduce((s, r) => s + (r.quantity ?? 0), 0);
   const { startMs, endMs } = localDayBounds(date);
@@ -379,7 +381,9 @@ export default function Day({ date, profile, focus, backLabel, onDate, onBack, o
         <div style={{ flex: '5 1 0', minWidth: 0 }}><DayMap day={day} stays={stays} numbers={numbers} selected={marked?.tripId ?? null} /></div>
         <div className="stack" style={{ flex: '4 1 0', minWidth: 440 }}>
           {body}
-          {stays.length === 0 && rest.length === 0 && <div className="muted">Tenhle den je prázdný.</div>}
+          {stays.length === 0 && rest.length === 0 && manualTrips.length === 0 && <div className="muted">Tenhle den je prázdný.</div>}
+          {manualTrips.length > 0 && <div className="muted small" style={{ marginTop: 6 }}>RUČNÍ JÍZDY</div>}
+          {manualTrips.map((t) => tripRow(t, 0, 0))}
           {rest.length > 0 && stays.length > 0 && <div className="muted small" style={{ marginTop: 6 }}>ZAPSÁNO BEZ POBYTU</div>}
           {rest.map((r) => {
             const name = r.placeId === null ? null : day.placeNames.get(r.placeId);

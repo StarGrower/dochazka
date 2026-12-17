@@ -8,7 +8,8 @@ import { sortDays } from './dayOrder';
 import { formatHodiny, formatKc, formatNumberCs, toIsoDate } from './format';
 import { orderPeriod, type OrderDetail } from './orders';
 import { esc, LOGO_SVG, xlsxFromSheets } from './report';
-import type { AppSettings, Client, DayOrder, ExpenseCategory } from './types';
+import { purchaseBillKc } from './orderStats';
+import type { AppSettings, Client, DayOrder, ExpenseCategory, OrderExpense } from './types';
 
 export type OrderReportKind = 'client' | 'internal';
 
@@ -18,6 +19,12 @@ export const EXPENSE_LABEL: Record<ExpenseCategory, string> = {
   subcontract: 'Subdodávka',
   other: 'Jiné',
 };
+
+// Interní: co, kde, číslo dokladu a jestli se přeúčtuje.
+const expenseText = (e: OrderExpense) =>
+  [EXPENSE_LABEL[e.category], e.description, e.shop, e.docNumber ? `doklad ${e.docNumber}` : '', e.rebill ? `zákazníkovi ${formatKc(purchaseBillKc(e))}` : ''].filter(Boolean).join(' · ');
+// Nákupy a položky ve dnech nejsou (patří celé zakázce).
+const daysTotalLabel = (d: OrderDetail) => `Celkem${d.stats.extrasKc > 0 ? ' práce a km' : ''}${d.order.priceMode === 'fixed' && d.order.fixedPriceKc !== null ? ' podle ceníku' : ''}`;
 
 const czDate = (iso: string | null) => (iso ? `${Number(iso.slice(8, 10))}. ${Number(iso.slice(5, 7))}. ${iso.slice(0, 4)}` : '');
 
@@ -45,14 +52,18 @@ export function orderReportHtml(
     : '';
   const rows = s.lines.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc(l.quantityLabel)}</td><td class="r">${formatKc(l.amountKc)}</td></tr>`);
   if (s.km > 0) rows.push(`<tr><td>Kilometry</td><td>${formatNumberCs(Math.round(s.km))} km</td><td class="r">${formatKc(s.kmAmountKc)}</td></tr>`);
+  const purchases = sortDays(d.expenses.filter((e) => e.rebill), dayOrder);
+  if (purchases.length > 0) rows.push(`<tr><td>Materiál a nákupy<div class="sub">${purchases.map((e) => esc(e.description || EXPENSE_LABEL[e.category])).join(' · ')}</div></td><td></td><td class="r">${formatKc(s.purchasesKc)}</td></tr>`);
+  rows.push(...s.items.map((i) => `<tr><td>${esc(i.name)}</td><td>${esc(i.quantityLabel)}</td><td class="r">${formatKc(i.amountKc)}</td></tr>`));
   const fixed = d.order.priceMode === 'fixed' && d.order.fixedPriceKc !== null;
+  const fixedLabel = fixed ? ` (pevná cena${s.extrasKc > 0 ? ' + nákupy a položky' : ''})` : '';
 
   const parts: string[] = [
     `<div class="head">${LOGO_SVG}<div class="who">${me}</div></div>`,
     `<h1>${esc(d.order.name)}${workerName ? ` · ${esc(workerName)}` : ''}</h1>`,
     `<div class="meta">${them ? `<div><b>Odběratel</b><br/>${them}</div>` : ''}<div><b>Období</b><br/>${period(d)}</div></div>`,
     `<h2>${kind === 'client' ? 'Provedené práce' : 'K fakturaci'}</h2>`,
-    `<table>${rows.join('')}<tr class="tot"><td>Celkem${fixed ? ' (pevná cena)' : ''}</td><td></td><td class="r">${formatKc(s.billableKc)}</td></tr></table>`,
+    `<table>${rows.join('')}<tr class="tot"><td>Celkem${fixedLabel}</td><td></td><td class="r">${formatKc(s.billableKc)}</td></tr></table>`,
   ];
   if (fixed && kind === 'internal') parts.push(`<p class="mut">Podle ceníku by to bylo ${formatKc(s.ratesTotalKc)}.</p>`);
   if (kind === 'client' && s.unbilledKc > 0.5 && s.unbilledKc < s.billableKc - 0.5) {
@@ -73,7 +84,7 @@ export function orderReportHtml(
       parts.push(`<p>Rozpočet ${formatKc(d.order.budgetKc)} · čerpáno ${Math.round(s.budgetPct)} %</p>`);
     }
     if (d.expenses.length > 0) {
-      parts.push(`<h2>Výdaje</h2><table>${sortDays(d.expenses, dayOrder).map((e) => `<tr><td>${czDate(e.date)}</td><td>${esc(EXPENSE_LABEL[e.category])} · ${esc(e.description)}</td><td class="r">${formatKc(e.amountKc)}</td></tr>`).join('')}</table>`);
+      parts.push(`<h2>Výdaje</h2><table>${sortDays(d.expenses, dayOrder).map((e) => `<tr><td>${czDate(e.date)}</td><td>${esc(expenseText(e))}</td><td class="r">${formatKc(e.amountKc)}</td></tr>`).join('')}</table>`);
     }
     if (s.days.length > 0) {
       // Celkem = K fakturaci podle ceníku (u pevné ceny se liší, proto poznámka).
@@ -85,7 +96,7 @@ export function orderReportHtml(
       const daysTotal = s.days.reduce((sum, x) => sum + x.amountKc, 0);
       parts.push(
         `<h2>Po dnech</h2><table><tr class="th"><td>Datum</td><td class="r">Hodiny</td><td class="r">Částka</td></tr>${dayRows.join('')}` +
-          `<tr class="tot"><td>Celkem${fixed ? ' podle ceníku' : ''}</td><td class="r">${formatHodiny(s.hours)}</td><td class="r">${formatKc(daysTotal)}</td></tr></table>`
+          `<tr class="tot"><td>${daysTotalLabel(d)}</td><td class="r">${formatHodiny(s.hours)}</td><td class="r">${formatKc(daysTotal)}</td></tr></table>`
       );
     }
   }
@@ -114,7 +125,9 @@ export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes
   const fixed = d.order.priceMode === 'fixed' && d.order.fixedPriceKc !== null;
   const work = [['Položka', 'Množství', 'Částka'], ['Období', period(d), ''], ...s.lines.map((l) => [l.name, l.quantityLabel, n(l.amountKc)])];
   if (s.km > 0) work.push(['Kilometry', `${n(s.km)} km`, n(s.kmAmountKc)]);
-  work.push([fixed ? 'Celkem (pevná cena)' : 'Celkem', '', n(s.billableKc)]);
+  for (const e of sortDays(d.expenses.filter((x) => x.rebill), dayOrder)) work.push([`Nákup: ${e.description || EXPENSE_LABEL[e.category]}`, '', n(purchaseBillKc(e))]);
+  work.push(...s.items.map((i) => [i.name, i.quantityLabel, n(i.amountKc)]));
+  work.push([fixed ? `Celkem (pevná cena${s.extrasKc > 0 ? ' + nákupy a položky' : ''})` : 'Celkem', '', n(s.billableKc)]);
   const sheets: Parameters<typeof xlsxFromSheets>[0] = [{ name: 'K fakturaci', rows: work, formats: { 2: 'kc' } }];
   if (kind === 'internal') {
     sheets.push({
@@ -122,7 +135,7 @@ export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes
       rows: [
         ['Druh', 'Popis', 'Částka'],
         ['Palivo', `${formatNumberCs(Math.round(s.fuelLiters))} l`, n(-s.fuelCostKc)],
-        ...sortDays(d.expenses, dayOrder).map((e) => [EXPENSE_LABEL[e.category], `${e.date} ${e.description}`, n(-e.amountKc)]),
+        ...sortDays(d.expenses, dayOrder).map((e) => [EXPENSE_LABEL[e.category], `${e.date} ${expenseText(e)}`, n(-e.amountKc)]),
         ['Výsledek', s.kcPerHour !== null ? `${formatKc(s.kcPerHour)}/h` : '', n(s.resultKc)],
       ],
       formats: { 2: 'kc' },
@@ -138,7 +151,7 @@ export function orderReportXlsx(d: OrderDetail, kind: OrderReportKind, withNotes
           x.items.length > 1 ? x.items.map((i) => `${i.name} ${i.quantityLabel}`).join(' · ') : '',
           ...(withNotes ? [x.note] : []),
         ]),
-        [fixed ? 'Celkem podle ceníku' : 'Celkem', h(s.hours), n(s.days.reduce((sum, x) => sum + x.amountKc, 0)), '', ...(withNotes ? [''] : [])],
+        [daysTotalLabel(d), h(s.hours), n(s.days.reduce((sum, x) => sum + x.amountKc, 0)), '', ...(withNotes ? [''] : [])],
       ],
       formats: { 1: 'h', 2: 'kc', 4: 'text' },
     });

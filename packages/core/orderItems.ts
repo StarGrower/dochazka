@@ -17,7 +17,9 @@ import { getDb, getVisitsForDay, listPlaces } from './db';
 import { formatDayLabel, formatHodiny, formatKc, formatKcExact, formatNumberCs, formatQuantity, safeFileName, toIsoDate, UNIT_RATE_LABEL } from './format';
 import { fuelCostOf, listFuelEntries } from './machines';
 import { EXPENSE_LABEL } from './orderReport';
-import { effectiveOrders, getOrderDetail, listOrders, listPeople, orderForPlace, orderRecords, orderTrips, type FuelPart, type OrderRecordRow } from './orders';
+import { customItemKc, customItemQuantity, purchaseBillKc } from './orderStats';
+import { effectiveOrders, expenseLocked, getOrderDetail, listCustomItems, listOrders, listPeople, orderForPlace, orderRecords, orderTrips, type FuelPart, type OrderRecordRow } from './orders';
+import { MANUAL_TRIP_LABEL } from './orderEntries';
 import { NO_LOCATION_LABEL } from './orderWork';
 import { documentHtml, esc, headHtml, xlsxFromSheets, type XlsxColumnFormat } from './report';
 import { listAllTrips } from './tripKind';
@@ -25,12 +27,16 @@ import { tripKm } from './tripPlan';
 import { ME_ID, type AppSettings, type DayOrder, type Order, type RateUnit, type VisitWithPlace } from './types';
 import { recordAmountKc } from './workCalc';
 
-// Adresa položky: "prace-3" (stroj / práce), "km", "clovek-1", "palivo", "vydaje".
+// Adresa položky: "prace-3" (stroj / práce), "km", "clovek-1", "palivo",
+// "vydaje", "nakupy" (k přeúčtování), "polozka-5" (vlastní položka).
 export const itemOfCategory = (categoryId: number) => `prace-${categoryId}`;
 export const itemOfPerson = (workerId: number) => `clovek-${workerId}`;
 export const ITEM_KM = 'km';
 export const ITEM_FUEL = 'palivo';
 export const ITEM_EXPENSES = 'vydaje';
+export const ITEM_PURCHASES = 'nakupy';
+export const PURCHASES_NAME = 'Materiál a nákupy';
+export const itemOfCustom = (id: number) => `polozka-${id}`;
 
 export interface ItemTrip {
   id: number;
@@ -42,11 +48,12 @@ export interface ItemTrip {
   publicTo: string;
   km: number;
   estimate: boolean;
+  manual: boolean; // zapsaná rukou: bez času a trasy na mapě
 }
 
 export interface ItemRow {
   key: string;
-  kind: 'record' | 'trip' | 'fuel' | 'expense';
+  kind: 'record' | 'trip' | 'fuel' | 'expense' | 'purchase' | 'item';
   id: number;
   date: string;
   time: string; // '' = neznámý
@@ -66,6 +73,8 @@ export interface ItemRow {
   trip: ItemTrip | null; // řádek je jízda
   trips: ItemTrip[]; // jízdy, ze kterých vznikl zápis km
   photoId: number | null; // účtenka
+  quantityText?: string; // množství a sazba, které nejsou hodiny, dny ani km
+  rateText?: string;
 }
 
 export interface OrderItem {
@@ -129,18 +138,19 @@ export async function getOrderItem(orderId: number, item: string, workerId: numb
   const base = { order: detail.order, item, color: null, workerName: workerId === null ? null : person(workerId), calc: [] as string[], hint: null as string | null };
   const empty = { time: '', who: '', place: '', publicPlace: '', noLocation: false, unit: null, quantity: null, rateKc: null, surchargePct: 0, note: '', why: '', trip: null, trips: [], photoId: null };
   const fixedHint = detail.order.priceMode === 'fixed' ? 'Částky jsou podle ceníku, účtuje se pevná cena zakázky.' : null;
-  const toTrip = (t: { id: number; startAt: string; endAt: string; fromPlaceId: number | null; toPlaceId: number | null; km: number; isEstimate: boolean }): ItemTrip => ({
-    id: t.id, date: toIsoDate(new Date(t.startAt)), time: `${hm(Date.parse(t.startAt))}–${hm(Date.parse(t.endAt))}`,
-    from: nameOf(t.fromPlaceId), to: nameOf(t.toPlaceId), publicFrom: publicName(t.fromPlaceId), publicTo: publicName(t.toPlaceId), km: t.km, estimate: t.isEstimate,
+  const toTrip = (t: { id: number; startAt: string; endAt: string; fromPlaceId: number | null; toPlaceId: number | null; km: number; isEstimate: boolean; isManual: boolean; fromText: string; toText: string }): ItemTrip => ({
+    id: t.id, date: toIsoDate(new Date(t.startAt)), time: t.isManual ? '' : `${hm(Date.parse(t.startAt))}–${hm(Date.parse(t.endAt))}`,
+    from: t.fromText || nameOf(t.fromPlaceId), to: t.toText || nameOf(t.toPlaceId), publicFrom: t.fromText || publicName(t.fromPlaceId), publicTo: t.toText || publicName(t.toPlaceId),
+    km: t.km, estimate: t.isEstimate, manual: t.isManual,
   });
 
   if (item === ITEM_KM) {
     const rows = (await orderTrips(orderId, workerId, eff)).map((t): ItemRow => {
       const trip = toTrip(t);
-      const why = t.invoiceBatchId !== null ? 'vyfakturovaná v téhle zakázce' : t.orderManual ? 'přiřazená ručně' : orderForPlace(orders, t.toPlaceId, trip.date) === orderId ? 'cesta na místo zakázky' : 'cesta z místa zakázky';
+      const why = t.isManual ? MANUAL_TRIP_LABEL : t.invoiceBatchId !== null ? 'vyfakturovaná v téhle zakázce' : t.orderManual ? 'přiřazená ručně' : orderForPlace(orders, t.toPlaceId, trip.date) === orderId ? 'cesta na místo zakázky' : 'cesta z místa zakázky';
       return {
         ...empty, key: `jizda-${t.id}`, kind: 'trip', id: t.id, date: trip.date, time: trip.time, who: person(t.driverId), what: t.vehicleName ?? 'Vozidlo',
-        unit: 'km', quantity: t.km, rateKc: t.rateKc, amountKc: t.km * t.rateKc, why, invoiced: t.invoiceBatchId !== null, trip,
+        unit: 'km', quantity: t.km, rateKc: t.rateKc, amountKc: t.km * t.rateKc, why, note: t.note, invoiced: t.invoiceBatchId !== null, trip,
       };
     });
     return { ...base, name: 'Kilometry', quantityLabel: `${formatNumberCs(Math.round(stats.km))} km`, totalKc: stats.kmAmountKc, calc: calcLines(rows, true), hint: fixedHint, rows };
@@ -161,15 +171,39 @@ export async function getOrderItem(orderId: number, item: string, workerId: numb
 
   if (item === ITEM_EXPENSES) {
     const rows = [...detail.expenses].reverse().map((e): ItemRow => ({
-      ...empty, key: `vydaj-${e.id}`, kind: 'expense', id: e.id, date: e.date, what: EXPENSE_LABEL[e.category], amountKc: -e.amountKc, note: e.description, invoiced: e.invoiceBatchId !== null,
+      ...empty, key: `vydaj-${e.id}`, kind: 'expense', id: e.id, date: e.date, who: e.paidBy === null ? '' : person(e.paidBy), what: EXPENSE_LABEL[e.category], amountKc: -e.amountKc,
+      note: [[e.description, e.shop, e.docNumber ? `doklad ${e.docNumber}` : ''].filter(Boolean).join(' · '), e.note].filter(Boolean).join('\n'), why: e.rebill ? 'přeúčtuje se zákazníkovi' : 'jen náklad', invoiced: expenseLocked(e),
     }));
     const calc = stats.expensesByCategory.map((c) => `${EXPENSE_LABEL[c.category]} ${formatKcExact(-c.amountKc)}`);
     return { ...base, name: 'Výdaje', quantityLabel: '', totalKc: -stats.expensesKc, calc, hint: workerId === null ? null : 'Výdaje patří celé zakázce, s filtrem osoby se nepočítají.', rows };
   }
 
+  if (item === ITEM_PURCHASES) {
+    const list = detail.expenses.filter((e) => e.rebill).reverse();
+    const rows = list.map((e): ItemRow => ({
+      ...empty, key: `nakup-${e.id}`, kind: 'purchase', id: e.id, date: e.date, who: e.paidBy === null ? '' : person(e.paidBy), what: e.description || EXPENSE_LABEL[e.category], place: e.shop,
+      amountKc: purchaseBillKc(e), rateText: `${formatKcExact(e.amountKc)}${pct(e.markupPct)}`, note: [e.docNumber ? `Doklad ${e.docNumber}` : '', e.note].filter(Boolean).join('\n'), invoiced: expenseLocked(e),
+    }));
+    const paid = sum(list.map((e) => e.amountKc));
+    const calc = [`Doklady ${formatKcExact(paid)} + přirážka ${formatKcExact(stats.purchasesKc - paid)} = ${formatKcExact(stats.purchasesKc)}`];
+    const hint = workerId !== null ? 'Nákupy patří celé zakázce, s filtrem osoby se nepočítají.' : detail.order.priceMode === 'fixed' ? 'Nákupy se přičítají k pevné ceně zakázky.' : null;
+    return { ...base, name: PURCHASES_NAME, quantityLabel: rows.length > 1 ? `${rows.length}×` : '', totalKc: stats.purchasesKc, calc, hint, rows };
+  }
+
   // Stroj, práce nebo člověk = zápisy.
   const [kind, idText] = item.split('-');
   const id = Number(idText);
+  if (kind === 'polozka') {
+    const i = detail.items.find((x) => x.id === id);
+    const all = i ?? (await listCustomItems(orderId)).find((x) => x.id === id);
+    const rate = all ? `${formatKcExact(all.unitPriceKc)}/${all.unit}` : '';
+    const rows: ItemRow[] = i
+      ? [{ ...empty, key: `polozka-${i.id}`, kind: 'item', id: i.id, date: i.date ?? '', what: i.description, amountKc: customItemKc(i), quantityText: customItemQuantity(i), rateText: rate, note: i.note, invoiced: i.invoiceBatchId !== null }]
+      : [];
+    const totalKc = i ? customItemKc(i) : 0;
+    const hint = all && !i ? 'Položka patří celé zakázce, s filtrem osoby se nepočítá.' : i && detail.order.priceMode === 'fixed' ? 'Položka se přičítá k pevné ceně zakázky.' : null;
+    return { ...base, name: all?.description ?? 'Položka', quantityLabel: i ? customItemQuantity(i) : '', totalKc, calc: i ? [`${customItemQuantity(i)} × ${rate} = ${formatKcExact(totalKc)}`] : [], hint, rows };
+  }
   const ofPerson = kind === 'clovek';
   const records = (await orderRecords(orderId, workerId, eff)).filter((r) => (ofPerson ? r.workerId : r.categoryId) === id);
   const linked = new Map<number, ItemTrip[]>();
@@ -223,8 +257,8 @@ export function itemTotals(i: OrderItem): { quantity: string; amountKc: number }
   const units: RateUnit[] = ['hour', 'day', 'km'];
   return { quantity: units.filter((u) => of(u) > 0).map((u) => qty(of(u), u)).join(' + '), amountKc: sum(i.rows.map((r) => r.amountKc ?? 0)) };
 }
-export const rowQuantity = (r: ItemRow) => (r.unit !== null && r.quantity !== null ? qty(r.quantity, r.unit) : '');
-export const rowRate = (r: ItemRow) => (r.unit !== null && r.rateKc !== null ? `${formatNumberCs(r.rateKc)} ${UNIT_RATE_LABEL[r.unit]}${pct(r.surchargePct)}` : '');
+export const rowQuantity = (r: ItemRow) => r.quantityText ?? (r.unit !== null && r.quantity !== null ? qty(r.quantity, r.unit) : '');
+export const rowRate = (r: ItemRow) => r.rateText ?? (r.unit !== null && r.rateKc !== null ? `${formatNumberCs(r.rateKc)} ${UNIT_RATE_LABEL[r.unit]}${pct(r.surchargePct)}` : '');
 export const rowAmount = (r: ItemRow) => (r.amountKc === null ? 'bez ceny' : formatKcExact(r.amountKc));
 export const tripKmText = (t: ItemTrip) => `${t.estimate ? '≈ ' : ''}${formatNumberCs(t.km)} km`;
 export const itemSummary = (i: OrderItem) => `${[i.name, i.quantityLabel].filter(Boolean).join(' · ')} = ${formatKc(i.totalKc)}`;
@@ -245,6 +279,9 @@ export interface ItemExportOptions {
 
 export const orderItemFileName = (i: OrderItem) => `Zakazka-${safeFileName(i.order.name)}-${safeFileName(i.name)}`;
 export const isCostItem = (item: string) => item === ITEM_FUEL || item === ITEM_EXPENSES; // náklady: bez částek by byly prázdné
+// Přirážka k nákupu a částka na dokladu do souboru nejdou, může jít zákazníkovi.
+const fileRate = (r: ItemRow) => (r.kind === 'purchase' ? '' : rowRate(r));
+const fileDay = (r: ItemRow) => (r.date ? formatDayLabel(r.date) : 'bez data');
 const tripPath = (t: ItemTrip) => `${t.publicFrom} → ${t.publicTo}`;
 const placeText = (r: ItemRow) => r.publicPlace || (r.noLocation ? NO_LOCATION_LABEL : '');
 
@@ -261,14 +298,14 @@ export function orderItemHtml(i: OrderItem, settings: AppSettings, o: ItemExport
       o.withNotes || r.kind === 'expense' ? r.note : '',
     ].filter(Boolean);
     const cell = [esc(main), ...extra.map((x) => `<span class="mut">${esc(x)}</span>`)].filter(Boolean).join('<br/>');
-    return `<tr><td>${esc(formatDayLabel(r.date))}${r.time ? `<br/><span class="mut">${esc(r.time)}</span>` : ''}</td><td>${esc(r.who)}</td><td>${cell}</td><td class="r">${esc(rowQuantity(r))}</td>${prices ? `<td class="r">${esc(rowRate(r))}</td><td class="r">${esc(rowAmount(r))}</td>` : ''}</tr>`;
+    return `<tr><td>${esc(fileDay(r))}${r.time ? `<br/><span class="mut">${esc(r.time)}</span>` : ''}</td><td>${esc(r.who)}</td><td>${cell}</td><td class="r">${esc(rowQuantity(r))}</td>${prices ? `<td class="r">${esc(fileRate(r))}</td><td class="r">${esc(rowAmount(r))}</td>` : ''}</tr>`;
   });
-  const what = i.item === ITEM_KM ? 'Odkud → kam' : isCostItem(i.item) ? 'Položka' : 'Místo';
+  const what = i.item === ITEM_KM ? 'Odkud → kam' : isCostItem(i.item) || i.item === ITEM_PURCHASES || i.item.startsWith('polozka') ? 'Položka' : 'Místo';
   return documentHtml([
     headHtml(settings),
     `<h1>${esc(i.order.name)} · ${esc(i.name)}${i.workerName && !person ? ` · ${esc(i.workerName)}` : ''}</h1>`,
     `<div class="sum"><div>${esc(i.quantityLabel)}</div>${prices ? `<div class="total">${formatKc(i.totalKc)}</div>` : ''}</div>`,
-    prices && i.calc.length > 0 ? `<p class="mut">${i.calc.map(esc).join('<br/>')}</p>` : '',
+    prices && i.calc.length > 0 && i.item !== ITEM_PURCHASES ? `<p class="mut">${i.calc.map(esc).join('<br/>')}</p>` : '',
     prices && i.hint ? `<p class="mut">${esc(i.hint)}</p>` : '',
     `<table class="days"><tr><th>Den</th><th>Kdo</th><th>${what}</th><th class="r">Množství</th>${prices ? '<th class="r">Sazba</th><th class="r">Kč</th>' : ''}</tr>${rows.join('')}` +
       `<tr class="tot"><td>Celkem</td><td></td><td></td><td class="r">${esc(totals.quantity)}</td>${prices ? `<td></td><td class="r">${formatKcExact(totals.amountKc)}</td>` : ''}</tr></table>`,
@@ -289,7 +326,7 @@ export function orderItemXlsx(i: OrderItem, o: ItemExportOptions): Uint8Array {
       rows: [
         head,
         ...rows.map((r) => [
-          r.date, r.time, r.what, r.who, r.trip ? tripPath(r.trip) : placeText(r), col('hour', r), col('day', r), col('km', r),
+          r.date, r.time, r.quantityText ? `${r.what} · ${r.quantityText}` : r.what, r.who, r.trip ? tripPath(r.trip) : placeText(r), col('hour', r), col('day', r), col('km', r),
           ...(prices ? [n(r.rateKc), n(r.surchargePct), n(r.amountKc)] : []), o.withNotes || r.kind === 'expense' ? r.note : '',
         ]),
         ['Celkem', '', '', '', '', total('hour'), total('day'), total('km'), ...(prices ? ['', '', n(itemTotals(i).amountKc)] : []), ''],

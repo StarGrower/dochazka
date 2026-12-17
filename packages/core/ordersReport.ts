@@ -7,6 +7,9 @@ import { listPlaces } from './db';
 import { formatKc, formatNumberCs, formatQuantity, safeFileName, toIsoDate } from './format';
 import { effectiveOrders, getOrderDetail, kmRates, listOrders, listPeople, orderForPlace } from './orders';
 import { collectDays, daysTableHtml, documentHtml, esc, headHtml, publicPlaceNames, rowsForExport, signatureHtml, summaryLabel, summarize, workTableHtml, xlsxFromSheets, type DayPick, type ReportData, type ReportOptions, type XlsxColumnFormat } from './report';
+import { sortDays } from './dayOrder';
+import { EXPENSE_LABEL } from './orderReport';
+import { customItemKc, customItemQuantity, purchaseBillKc } from './orderStats';
 import { tripKm } from './tripPlan';
 import { listAllTrips, type OmittedTrips } from './tripKind';
 import type { AppSettings, Order, OrderStatus } from './types';
@@ -18,8 +21,10 @@ export interface OrderPart {
   from: string | null; // první a poslední den práce
   to: string | null;
   data: ReportData;
-  amountKc: number; // pevná cena, jinak podle ceníku
+  amountKc: number; // pevná cena (+ nákupy a položky), jinak podle ceníku
   fixed: boolean;
+  purchases: { date: string; name: string; amountKc: number }[]; // jen k přeúčtování, bez obchodu a přirážky
+  items: { date: string; name: string; quantity: string; amountKc: number }[];
 }
 
 export interface OrdersReport {
@@ -96,6 +101,8 @@ export async function collectOrdersReport(orderIds: number[], options: OrdersRep
       data: { options: full, days, omitted: { count: 0, km: 0 }, ...summarize(days, workerNames), workerNames, placeNames: publicPlaceNames(places) },
       amountKc: stats.billableKc,
       fixed: order.priceMode === 'fixed' && order.fixedPriceKc !== null,
+      purchases: detail.expenses.filter((e) => e.rebill).map((e) => ({ date: e.date, name: e.description || EXPENSE_LABEL[e.category], amountKc: purchaseBillKc(e) })),
+      items: detail.items.map((i) => ({ date: i.date ?? '', name: i.description, quantity: customItemQuantity(i), amountKc: customItemKc(i) })),
     });
   }
   return { options, parts, omitted };
@@ -128,6 +135,18 @@ const periodOf = (p: OrderPart) => (!p.from || !p.to ? 'bez práce' : p.from ===
 const km1 = (n: number) => formatNumberCs(Math.round(n * 10) / 10);
 const sum = (parts: OrderPart[], f: (p: OrderPart) => number) => parts.reduce((s, p) => s + f(p), 0);
 
+// Nákupy a vlastní položky za dny zakázky.
+function extrasHtml(p: OrderPart): string {
+  const { withPrices, dayOrder } = p.data.options;
+  const section = (name: string, rows: { date: string; name: string; quantity?: string; amountKc: number }[]) =>
+    rows.length === 0
+      ? ''
+      : `<table class="days"><tr><th>${name}</th><th></th><th class="r"></th>${withPrices ? '<th class="r">Kč</th>' : ''}</tr>${rows
+          .map((r) => `<tr><td style="white-space:nowrap">${r.date ? czDate(r.date) : ''}</td><td style="width:60%">${esc(r.name)}</td><td class="r">${esc(r.quantity ?? '')}</td>${withPrices ? `<td class="r">${formatKc(r.amountKc)}</td>` : ''}</tr>`)
+          .join('')}</table>`;
+  return section('Nákupy', sortDays(p.purchases, dayOrder ?? 'asc')) + section('Položky', p.items);
+}
+
 async function partHtml(p: OrderPart, first: boolean): Promise<string> {
   const { data } = p;
   const { withPrices } = data.options;
@@ -135,11 +154,12 @@ async function partHtml(p: OrderPart, first: boolean): Promise<string> {
     `<div class="order"${first ? '' : ' style="page-break-before:always;break-before:page"'}>`,
     `<h1>${esc(p.order.name)}</h1>`,
     `<div class="meta">${[p.order.clientName ? `Odběratel: ${esc(p.order.clientName)}` : '', `Období: ${periodOf(p)}`].filter(Boolean).join(' · ')}</div>`,
-    `<div class="sum"><div>${summaryLabel(data)}</div>${withPrices ? `<div class="total">${formatKc(p.amountKc)}${p.fixed ? '<div class="mut">pevná cena</div>' : ''}</div>` : ''}</div>`,
+    `<div class="sum"><div>${summaryLabel(data)}</div>${withPrices ? `<div class="total">${formatKc(p.amountKc)}${p.fixed ? `<div class="mut">pevná cena${p.purchases.length + p.items.length > 0 ? ' + nákupy a položky' : ''}</div>` : ''}</div>` : ''}</div>`,
     workTableHtml(data),
   ];
-  if (p.fixed && withPrices) out.push('<p class="mut">Částky u prací a dnů jsou podle ceníku, účtuje se pevná cena.</p>');
-  out.push(data.days.length > 0 ? await daysTableHtml(data) : '<p class="mut">Na zakázce zatím není žádná práce.</p>', '</div>');
+  if (p.fixed && withPrices) out.push(`<p class="mut">Částky u prací a dnů jsou podle ceníku, účtuje se pevná cena${p.purchases.length + p.items.length > 0 ? ' a k ní nákupy a položky' : ''}.</p>`);
+  const bare = p.purchases.length + p.items.length > 0 ? '' : '<p class="mut">Na zakázce zatím není žádná práce.</p>';
+  out.push(data.days.length > 0 ? await daysTableHtml(data) : bare, extrasHtml(p), '</div>');
   return out.join('\n');
 }
 
@@ -190,8 +210,12 @@ export function ordersReportXlsx(r: OrdersReport): Uint8Array {
     total[0] = 'Celkem';
     total[head.indexOf('Km přejezdů')] = n2(p.data.totals.tripKm);
     if (withPrices) total[head.indexOf('Částka Kč')] = n2(p.data.totals.amountKc);
-    const extra = p.fixed && withPrices ? [head.map((c, k) => (k === 0 ? 'Pevná cena' : c === 'Částka Kč' ? n2(p.amountKc) : ''))] : [];
-    return { name: names[i], rows: [...rows, total, ...extra], formats };
+    const line = (kind: string, date: string, name: string, amountKc: number) =>
+      head.map((c) => (c === 'Datum' ? date : c === 'Stroj / práce' ? `${kind}: ${name}` : c === 'Částka Kč' ? n2(amountKc) : ''));
+    const extras = [...sortDays(p.purchases, r.options.dayOrder ?? 'asc').map((x) => line('Nákup', x.date, x.name, x.amountKc)), ...p.items.map((x) => line('Položka', x.date, `${x.name} · ${x.quantity}`, x.amountKc))];
+    if (extras.length > 0) total[0] = 'Celkem práce a km';
+    const extra = (p.fixed || extras.length > 0) && withPrices ? [head.map((c, k) => (k === 0 ? (p.fixed ? (extras.length > 0 ? 'Pevná cena + nákupy a položky' : 'Pevná cena') : 'Celkem') : c === 'Částka Kč' ? n2(p.amountKc) : ''))] : [];
+    return { name: names[i], rows: [...rows, total, ...extras, ...extra], formats };
   });
   const row = (name: string, client: string, from: string, to: string, hours: number, days: number, km: number, amount: number) => [name, client, from, to, n2(hours), n2(days), n2(km), ...(withPrices ? [n2(amount)] : [])];
   sheets.push({

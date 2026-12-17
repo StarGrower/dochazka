@@ -53,6 +53,7 @@ export interface ReportTrip {
   km: number;
   estimate: boolean;
   isPrivate: boolean;
+  manual: boolean; // zapsaná rukou: bez času a trasy
   route: [number, number][]; // ořezaná o okolí soukromých míst
 }
 
@@ -154,10 +155,11 @@ export async function collectDays(
         durationMs: s.segEndMs - s.segStartMs,
       })),
       trips: dayTrips.map((t) => ({
-        fromName: nameOf(t.fromPlaceId),
-        toName: nameOf(t.toPlaceId),
-        from: hm(Date.parse(t.startAt)),
-        to: hm(Date.parse(t.endAt)),
+        fromName: t.fromText || nameOf(t.fromPlaceId),
+        toName: t.toText || nameOf(t.toPlaceId),
+        from: t.isManual ? '' : hm(Date.parse(t.startAt)),
+        to: t.isManual ? '' : hm(Date.parse(t.endAt)),
+        manual: t.isManual,
         km: tripKm(t),
         estimate: t.isEstimate && t.kmOverride === null,
         isPrivate: isPrivate(t),
@@ -358,7 +360,7 @@ export async function daysTableHtml(data: ReportData): Promise<string> {
     if ((options.detailed && (d.stays.length > 0 || d.trips.length > 0)) || note) {
       const lines = [
         ...(options.detailed ? d.stays.map((s) => `▪ ${esc(s.placeName)} ${s.from}–${s.to} (${formatDurationHM(s.durationMs)})`) : []),
-        ...(options.detailed ? d.trips.map((t) => `↦ ${esc(t.fromName)} → ${esc(t.toName)} ${t.from}–${t.to} · ${t.estimate ? '≈ ' : ''}${formatNumberCs(Math.round(t.km * 10) / 10)} km${t.isPrivate ? ' · soukromá' : ''}`) : []),
+        ...(options.detailed ? d.trips.map((t) => `↦ ${esc(t.fromName)} → ${esc(t.toName)} ${t.manual ? 'ruční jízda' : `${t.from}–${t.to}`} · ${t.estimate ? '≈ ' : ''}${formatNumberCs(Math.round(t.km * 10) / 10)} km${t.isPrivate ? ' · soukromá' : ''}`) : []),
         ...(note ? [`<i>Poznámka: ${esc(note).replace(/\n/g, '<br/>')}</i>`] : []),
       ];
       parts.push(`<tr class="det"><td></td><td colspan="${options.withPrices ? 3 : 2}">${lines.join('<br/>')}</td></tr>`);
@@ -445,7 +447,7 @@ export function rowsForExport(data: ReportData): string[][] {
 function tripRows(data: ReportData): string[][] {
   const kind = data.options.hidePrivateTrips === false;
   const rows = [['Datum', 'Odjezd', 'Příjezd', 'Odkud', 'Kam', 'Km', 'Odhad', ...(kind ? ['Druh'] : [])]];
-  for (const d of orderedDays(data)) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.estimate ? 'ano' : 'ne', ...(kind ? [t.isPrivate ? 'soukromá' : 'služební'] : [])]);
+  for (const d of orderedDays(data)) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.manual ? 'ruční jízda' : t.estimate ? 'ano' : 'ne', ...(kind ? [t.isPrivate ? 'soukromá' : 'služební'] : [])]);
   return rows;
 }
 

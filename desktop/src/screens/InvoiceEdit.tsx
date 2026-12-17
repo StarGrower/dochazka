@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getSettings, updateSettings } from '../../../packages/core/db';
 import { todayIso, toIsoDate } from '../../../packages/core/format';
-import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal } from '../../../packages/core/invoiceCalc';
+import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, missingExtras, purchasesSplit, switchPurchases, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal } from '../../../packages/core/invoiceCalc';
 import { invoiceFileName, versionLabel } from '../../../packages/core/invoiceFiles';
 import { daysOverdue } from '../../../packages/core/invoiceFilter';
 import { hasWorkLog, invoiceHtml, kcInvoice } from '../../../packages/core/invoiceReport';
@@ -124,7 +124,11 @@ export default function InvoiceEdit({ id, orderId, onBack, onUnsaved, onError }:
   const fromOrder = inv.orderId !== null;
   const noAccount = inv.payment === 'transfer' && !inv.supplier.iban;
   const numberOk = isValidInvoiceNumber(inv.number);
-  const mismatch = fromOrder ? hoursMismatch(items, inv.workLog, inv.carries) : null;
+  const mismatch = fromOrder ? hoursMismatch(items, inv.workLog, inv.carries, inv.workExtras) : null;
+  // Nákupy a položky zakázky: rozepsání a co na faktuře chybí.
+  const purchases = draft && fromOrder ? (inv.workExtras?.purchases ?? []) : [];
+  const split = purchasesSplit(items, purchases);
+  const missing = draft && fromOrder ? missingExtras(items, inv.workExtras) : [];
   const typedClient = newClient?.name.trim() ? { name: newClient.name.trim(), address: newClient.address.trim(), ico: newClient.ico.trim(), dic: newClient.dic.trim() } : null;
   const current = (): Invoice => ({ ...inv, items, dueDate, totalKc: total, client: typedClient ?? inv.client });
   const late = daysOverdue(inv, todayIso());
@@ -207,7 +211,7 @@ export default function InvoiceEdit({ id, orderId, onBack, onUnsaved, onError }:
   // Fakturuje se míň hodin, než je odpracováno; undefined = zpět.
   const askRemainder = async (remainder: Omit<InvoiceRemainder, 'mode'> | null, doc: Invoice): Promise<RemainderMode | null | undefined> => {
     if (!remainder) return null;
-    const billed = hoursMismatch(doc.items, doc.workLog, doc.carries)?.itemHours ?? 0;
+    const billed = hoursMismatch(doc.items, doc.workLog, doc.carries, doc.workExtras)?.itemHours ?? 0;
     const answer = await choose({
       title: 'Co se zbytkem hodin?',
       text: `Odpracováno ${formatDecimal(remainder.hours + billed)} h, fakturuješ ${formatDecimal(billed)} h. Zbývá ${formatDecimal(remainder.hours)} h.`,
@@ -240,7 +244,8 @@ export default function InvoiceEdit({ id, orderId, onBack, onUnsaved, onError }:
     if (mode === undefined) return;
     const text = [
       'Potom půjde změnit jen přes „Opravit fakturu“ (uloží se nová verze).',
-      fromOrder && 'Práce ve výpisu se odečte z „Nevyfakturováno“.',
+      fromOrder && 'Práce, jízdy, nákupy a položky ze zakázky se odečtou z „Nevyfakturováno“.',
+      missing.length > 0 && `Na faktuře chybí: ${missing.map((m) => m.name).join(', ')}. Přesto se to označí jako vyfakturované.`,
       mode === 'carry' && remainder && `Zbytek ${formatDecimal(remainder.hours)} h zůstane k fakturaci později.`,
       mode === 'writeoff' && remainder && `Zbytek ${formatDecimal(remainder.hours)} h se odepíše (sleva).`,
       noAccount && 'Chybí číslo účtu, faktura bude bez QR Platby.',
@@ -369,6 +374,14 @@ export default function InvoiceEdit({ id, orderId, onBack, onUnsaved, onError }:
               </tbody>
             </table>
             {editable && <button className="link" onClick={() => changeRows([...rows, { ...EMPTY }])}>+ Přidat položku</button>}
+            {purchases.length > 0 && (split !== null
+              ? <div style={{ marginTop: 10 }}><Toggle label="Rozepsat nákupy" hint={split ? 'Každý nákup je samostatná položka' : 'Nákupy jsou jedna položka „Materiál a nákupy“'} value={split} onChange={(on) => {
+                const next = switchPurchases(items, purchases, on);
+                if (next) changeRows(next);
+                updateSettings({ invoicePurchasesSplit: on }).catch(onError);
+              }} /></div>
+              : missing.length === 0 && <p className="muted small">Nákupy máš v položkách upravené, přepnout na rozepsané už nejde.</p>)}
+            {missing.length > 0 && <p className="small yellow">V zakázce je navíc: {missing.map((m) => `${m.name} (${kcInvoice(itemTotal(m))})`).join(', ')}. Vystavením se to označí jako vyfakturované. <button className="link" style={{ padding: 0 }} onClick={() => changeRows([...rows, ...missing])}>Doplnit do položek</button></p>}
             {mismatch && <p className="small yellow">Ve zakázce je odpracováno {formatDecimal(mismatch.workHours)} h, na faktuře {formatDecimal(mismatch.itemHours)} h. Výpis prací ukazuje skutečné hodiny.</p>}
             <div className="row between" style={{ marginTop: 14 }}><b>Celkem</b><span className="cd yellow" style={{ fontWeight: 800, fontSize: 38 }}>{kcInvoice(total)}</span></div>
           </div>

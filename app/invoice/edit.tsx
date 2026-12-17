@@ -26,7 +26,7 @@ import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
-import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
+import { addDaysIso, czDate, daysBetweenIso, formatDecimal, hoursMismatch, invoiceTotal, missingExtras, purchasesSplit, switchPurchases, issueDateQuestion, issueDates, isValidInvoiceNumber, itemTotal, parseCzDate, parseDecimal } from '@/lib/invoiceCalc';
 import { todayIso, toIsoDate } from '@/lib/format';
 import { versionLabel } from '@/lib/invoiceFiles';
 import { invoiceFontsCss } from '@/lib/invoiceFonts';
@@ -183,7 +183,11 @@ export default function InvoiceEditScreen() {
   const issueOk = parseCzDate(issueText) !== null;
   const dueDate = addDaysIso(inv.issueDate, inv.dueDays);
   const noAccount = inv.payment === 'transfer' && !inv.supplier.iban;
-  const mismatch = fromOrder ? hoursMismatch(inv.items, inv.workLog, inv.carries) : null;
+  const mismatch = fromOrder ? hoursMismatch(inv.items, inv.workLog, inv.carries, inv.workExtras) : null;
+  // Nákupy a položky zakázky: rozepsání a co na faktuře chybí.
+  const purchases = draft && fromOrder ? (inv.workExtras?.purchases ?? []) : [];
+  const split = purchasesSplit(inv.items, purchases);
+  const missing = draft && fromOrder ? missingExtras(inv.items, inv.workExtras) : [];
   const current = (): Invoice => ({ ...inv, dueDate, totalKc: total });
 
   // Nový odběratel z faktury se uloží do seznamu odběratelů.
@@ -388,7 +392,8 @@ export default function InvoiceEditScreen() {
 
     askRemainder(remainder, ready, (mode) => {
       const extra = [
-        fromOrder ? 'Práce ve výpisu se odečte z „Nevyfakturováno“.' : '',
+        fromOrder ? 'Práce, jízdy, nákupy a položky ze zakázky se odečtou z „Nevyfakturováno“.' : '',
+        missing.length > 0 ? `Na faktuře chybí: ${missing.map((m) => m.name).join(', ')}. Přesto se to označí jako vyfakturované.` : '',
         mode === 'carry' && remainder ? `Zbytek ${formatDecimal(remainder.hours)} h zůstane k fakturaci později.` : '',
         mode === 'writeoff' && remainder ? `Zbytek ${formatDecimal(remainder.hours)} h se odepíše (sleva).` : '',
         noAccount ? 'Chybí číslo účtu - faktura bude bez QR Platby.' : '',
@@ -406,7 +411,7 @@ export default function InvoiceEditScreen() {
       next(null);
       return;
     }
-    const itemHours = hoursMismatch(doc.items, doc.workLog, doc.carries)?.itemHours ?? 0;
+    const itemHours = hoursMismatch(doc.items, doc.workLog, doc.carries, doc.workExtras)?.itemHours ?? 0;
     Alert.alert(`Odpracováno ${formatDecimal(remainder.hours + itemHours)} h, fakturuješ ${formatDecimal(itemHours)} h.`, `Co se zbytkem ${formatDecimal(remainder.hours)} h?`, [
       { text: 'Nechat k fakturaci později', onPress: () => next('carry') },
       { text: 'Odepsat (sleva)', onPress: () => next('writeoff') },
@@ -609,6 +614,26 @@ export default function InvoiceEditScreen() {
               <Text style={styles.itemTotal}>{kcInvoice(itemTotal(i))}</Text>
             </View>
           ))}
+          {purchases.length > 0 && split !== null && (
+            <ToggleRow
+              label="Rozepsat nákupy"
+              description={split ? 'Každý nákup je samostatná položka' : 'Nákupy jsou jedna položka „Materiál a nákupy“'}
+              value={split}
+              onValueChange={(on) => {
+                const next = switchPurchases(inv.items, purchases, on);
+                if (next) changeRows(next.map(itemToRow));
+                updateSettings({ invoicePurchasesSplit: on });
+              }}
+            />
+          )}
+          {purchases.length > 0 && split === null && missing.length === 0 && <Text style={styles.itemSub}>Nákupy máš v položkách upravené, přepnout na rozepsané už nejde.</Text>}
+          {missing.length > 0 && (
+            <TouchableOpacity onPress={() => changeRows([...rows, ...missing.map(itemToRow)])}>
+              <Text style={styles.warn}>
+                V zakázce je navíc: {missing.map((m) => `${m.name} (${kcInvoice(itemTotal(m))})`).join(', ')}. Vystavením se to označí jako vyfakturované. Ťukni a doplní se do položek.
+              </Text>
+            </TouchableOpacity>
+          )}
           {mismatch && (
             <Text style={styles.warn}>
               Ve zakázce je odpracováno {formatDecimal(mismatch.workHours)} h, na faktuře {formatDecimal(mismatch.itemHours)} h. Výpis prací ukazuje skutečné hodiny.

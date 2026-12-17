@@ -8,11 +8,13 @@ import { sortDays } from '../../../packages/core/dayOrder';
 import { formatDayLabel, formatKc, formatKcExact } from '../../../packages/core/format';
 import { getPhotoBase64 } from '../../../packages/core/machines';
 import { getOrderItem, isCostItem, itemSummary, itemTotals, kmMismatch, orderItemFileName, orderItemHtml, orderItemXlsx, rowAmount, rowQuantity, rowRate, tripKmText, type ItemRow, type ItemTrip, type OrderItem } from '../../../packages/core/orderItems';
+import type { EntryKind } from '../../../packages/core/orderEntries';
 import { NO_LOCATION_LABEL } from '../../../packages/core/orderWork';
 import { listPeople } from '../../../packages/core/orders';
 import { A4_REPORT } from '../../../packages/core/pdfPage';
 import type { AppSettings, Person } from '../../../packages/core/types';
 import { Modal } from '../dialog';
+import OrderEntry from '../OrderEntry';
 import PdfPreview, { DayOrderPick, Toggle } from '../PdfPreview';
 import { saveAs } from '../printing';
 import { Icon, useKeepScroll, type DayFocus } from '../ui';
@@ -34,6 +36,7 @@ export default function OrderItemView({ orderId, item, worker, scroll, onWorker,
   const [people, setPeople] = useState<Person[]>([]);
   const [exporting, setExporting] = useState(false);
   const [photo, setPhoto] = useState<string | null>(null);
+  const [entry, setEntry] = useState<{ kind: EntryKind; id: number } | null>(null); // úprava ručního záznamu
   useKeepScroll(data !== null, scroll);
 
   const load = useCallback(async () => {
@@ -60,15 +63,18 @@ export default function OrderItemView({ orderId, item, worker, scroll, onWorker,
   const totals = itemTotals(data);
   const cost = isCostItem(item);
   const person = item.startsWith('clovek');
-  const tripLink = (t: ItemTrip) => <button className="link" style={{ padding: 0 }} title="Ukázat jízdu na mapě dne" onClick={(e) => { e.stopPropagation(); onDay(t.date, { date: t.date, tripId: t.id }); }}>{t.from} → {t.to}</button>;
-  const open = (r: ItemRow) => onDay(r.date, r.kind === 'record' ? { date: r.date, recordId: r.id } : r.kind === 'trip' ? { date: r.date, tripId: r.id } : null);
+  const custom = item.startsWith('polozka');
+  const tripLink = (t: ItemTrip) => t.manual ? <>{t.from} → {t.to}</> : <button className="link" style={{ padding: 0 }} title="Ukázat jízdu na mapě dne" onClick={(e) => { e.stopPropagation(); onDay(t.date, { date: t.date, tripId: t.id }); }}>{t.from} → {t.to}</button>;
+  // Ruční jízda, nákup a položka se otevřou k úpravě, ostatní v detailu dne.
+  const editKind = (r: ItemRow): EntryKind | null => (r.trip?.manual ? 'trip' : r.kind === 'expense' || r.kind === 'purchase' ? 'purchase' : r.kind === 'item' ? 'item' : null);
+  const open = (r: ItemRow) => editKind(r) ? setEntry({ kind: editKind(r)!, id: r.id }) : onDay(r.date, r.kind === 'record' ? { date: r.date, recordId: r.id } : r.kind === 'trip' ? { date: r.date, tripId: r.id } : null);
   const what = (r: ItemRow) => {
-    if (r.trip) return <>{tripLink(r.trip)}<div className="muted small">{[r.what, r.why].join(' · ')}</div></>;
+    if (r.trip) return <>{tripLink(r.trip)}<div className="muted small">{[r.what, r.why, r.note].filter(Boolean).join(' · ')}</div></>;
     const mismatch = kmMismatch(r);
     return (
       <>
         {person ? <b>{r.what}</b> : r.kind === 'record' ? r.place : r.what}
-        {person && r.place && <div className="muted small">{r.place}</div>}
+        {(person || r.kind === 'purchase') && r.place && <div className="muted small">{r.place}</div>}
         {r.noLocation && <div className="muted small">{NO_LOCATION_LABEL}</div>}
         {r.note && <div className="muted small" style={{ whiteSpace: 'pre-line' }}>{r.note}</div>}
         {r.trips.map((t) => <div key={t.id} className="small" style={{ marginTop: 4 }}>{tripLink(t)} <span className="muted">{t.time} · {tripKmText(t)}</span></div>)}
@@ -104,11 +110,11 @@ export default function OrderItemView({ orderId, item, worker, scroll, onWorker,
 
       {data.rows.length === 0 ? <div className="muted">{worker === null ? 'Žádné záznamy.' : 'Vybraná osoba tu nic nemá.'}</div> : (
         <table className="table">
-          <thead><tr><th>Den</th><th>Kdo</th><th>{item === 'km' ? 'Odkud → kam' : cost || person ? 'Co' : 'Místo'}</th>{!cost && <><th className="r">Množství</th><th className="r">Sazba</th></>}<th className="r">Částka</th></tr></thead>
+          <thead><tr><th>Den</th><th>Kdo</th><th>{item === 'km' ? 'Odkud → kam' : cost || person || custom || item === 'nakupy' ? 'Co' : 'Místo'}</th>{!cost && <><th className="r">Množství</th><th className="r">{item === 'nakupy' ? 'Doklad' : 'Sazba'}</th></>}<th className="r">Částka</th></tr></thead>
           <tbody>
             {sortDays(data.rows, 'desc').map((r) => (
-              <tr key={r.key} onClick={() => open(r)} title="Otevřít den">
-                <td style={{ whiteSpace: 'nowrap' }}><button className="cellbtn">{formatDayLabel(r.date)}</button>{r.time && <div className="muted small">{r.time}</div>}</td>
+              <tr key={r.key} onClick={() => open(r)} title={editKind(r) ? 'Upravit' : 'Otevřít den'}>
+                <td style={{ whiteSpace: 'nowrap' }}><button className="cellbtn">{r.date ? formatDayLabel(r.date) : 'bez data'}</button>{r.time && <div className="muted small">{r.time}</div>}</td>
                 <td>{r.who}</td>
                 <td>{what(r)}</td>
                 {!cost && <><td className="r">{r.trip ? tripKmText(r.trip) : rowQuantity(r)}</td><td className="r soft">{rowRate(r)}</td></>}
@@ -123,6 +129,7 @@ export default function OrderItemView({ orderId, item, worker, scroll, onWorker,
       )}
       {item === 'palivo' && data.rows.length > 0 && <div className="muted small">Z toho na tuhle zakázku připadá {formatKc(-data.totalKc)}.</div>}
 
+      {entry && <OrderEntry orderId={orderId} kind={entry.kind} id={entry.id} onClose={() => setEntry(null)} onError={onError} onSaved={() => { setEntry(null); load().catch(onError); }} />}
       {photo && <Modal title="Účtenka" onClose={() => setPhoto(null)} actions={<button className="btn" onClick={() => setPhoto(null)}>Zavřít</button>}><img alt="Účtenka" src={`data:image/jpeg;base64,${photo}`} style={{ maxWidth: '100%', maxHeight: '65vh', objectFit: 'contain' }} /></Modal>}
       {exporting && <ItemExport data={data} onClose={() => setExporting(false)} onError={onError} />}
     </>

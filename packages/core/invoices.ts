@@ -28,20 +28,23 @@ import {
   addDaysIso,
   buildWorkLog,
   carryItem,
+  customInvoiceItems,
   invoiceTotal,
   issueDates,
   isValidInvoiceNumber,
   itemsFromWork,
   nextInvoiceNumber,
   periodLabel,
+  purchaseItems,
   remainderFor,
   round2,
   summarizeWorkLog,
   type WorkSource,
 } from './invoiceCalc';
 import { requireIssuer } from './issuer';
-import { deleteInvoiceBatch, effectiveOrders, getOrder, getOrderDetail, kmRates, listClients, listPeople, pendingCarries } from './orders';
-import { dayNoteText } from './orderStats';
+import { deleteInvoiceBatch, effectiveOrders, getOrder, getOrderDetail, kmRates, listClients, listCustomItems, listExpenses, listPeople, pendingCarries } from './orders';
+import { EXPENSE_LABEL } from './orderReport';
+import { customItemKc, dayNoteText, purchaseBillKc } from './orderStats';
 import { tripKm } from './tripPlan';
 import type {
   AppSettings,
@@ -58,6 +61,7 @@ import type {
   InvoiceVersion,
   Order,
   RemainderMode,
+  WorkExtras,
   WorkLogNote,
   WorkLogRow,
 } from './types';
@@ -79,6 +83,7 @@ interface InvoiceRow {
   with_work_log: number;
   work_log_json: string | null;
   work_notes_json: string | null;
+  work_extras_json: string | null;
   total_kc: number;
   invoice_batch_id: number | null;
   issued_at: string | null;
@@ -128,7 +133,7 @@ async function itemsOf(invoiceId: number): Promise<InvoiceItem[]> {
 }
 
 const SELECT = `SELECT id, number, number_manual, order_id, order_name, client_id, client_json, supplier_json, status, issue_date, due_days, due_date,
-  payment, with_work_log, work_log_json, work_notes_json, total_kc, invoice_batch_id, issued_at, paid_at, cancelled_at, remainder_mode, remainder_hours,
+  payment, with_work_log, work_log_json, work_notes_json, work_extras_json, total_kc, invoice_batch_id, issued_at, paid_at, cancelled_at, remainder_mode, remainder_hours,
   remainder_rate_kc, remainder_work, carry_json FROM invoices`;
 
 function mapRow(r: InvoiceRow, items: InvoiceItem[]): Invoice {
@@ -154,6 +159,7 @@ function mapRow(r: InvoiceRow, items: InvoiceItem[]): Invoice {
     withWorkLog: r.with_work_log === 1,
     workLog: parseJson<WorkLogRow[] | null>(r.work_log_json, null),
     workNotes: parseJson<WorkLogNote[]>(r.work_notes_json, []),
+    workExtras: parseJson<WorkExtras | null>(r.work_extras_json, null),
     items,
     totalKc: r.total_kc,
     invoiceBatchId: r.invoice_batch_id,
@@ -213,6 +219,7 @@ export interface OrderWork {
   tripIds: number[];
   workLog: WorkLogRow[];
   workNotes: WorkLogNote[];
+  workExtras: WorkExtras | null; // nákupy k přeúčtování a vlastní položky, null = žádné
   prefill: InvoiceItem[];
 }
 
@@ -231,8 +238,8 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
     )
   ).filter((r) => eff.records.get(r.id) === orderId);
   const trips = (
-    await db.getAllAsync<{ id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null; driver_id: number }>(
-      `SELECT t.id, t.start_at, t.distance_m, t.road_distance_m, t.km_override, t.vehicle_category_id, t.driver_id FROM trips t
+    await db.getAllAsync<{ id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null; driver_id: number; is_manual: number; from_text: string; to_text: string }>(
+      `SELECT t.id, t.start_at, t.distance_m, t.road_distance_m, t.km_override, t.vehicle_category_id, t.driver_id, t.is_manual, t.from_text, t.to_text FROM trips t
        WHERE t.is_deleted = 0 AND t.invoice_batch_id IS NULL
          AND (t.work_record_id IS NULL OR NOT EXISTS (SELECT 1 FROM day_work_records r WHERE r.id = t.work_record_id))`
     )
@@ -252,7 +259,7 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
       const km = tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m });
       const rate = (t.vehicle_category_id !== null ? rates.byId.get(t.vehicle_category_id) : undefined) ?? rates.defaultRate;
       const at = new Date(t.start_at);
-      return { date: toIsoDate(at), start: `${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`, work: 'Doprava', worker: people.get(t.driver_id) ?? 'Neznámý', quantity: km, unit: 'km' as const, amountKc: km * rate };
+      return { date: toIsoDate(at), start: t.is_manual ? null : `${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`, work: 'Doprava', trip: true as const, ...(t.is_manual ? { detail: `${t.from_text} → ${t.to_text}` } : {}), worker: people.get(t.driver_id) ?? 'Neznámý', quantity: km, unit: 'km' as const, amountKc: km * rate };
     }),
   ];
   const workLog = buildWorkLog(sources);
@@ -269,9 +276,21 @@ export async function orderWorkForInvoice(orderId: number): Promise<OrderWork | 
   let fixed: { name: string; amountKc: number } | null = null;
   if (order.priceMode === 'fixed' && order.fixedPriceKc !== null) {
     const detail = await getOrderDetail(orderId, null, eff);
-    fixed = { name: order.name, amountKc: detail?.stats.unbilledKc ?? 0 };
+    // Nákupy a položky mají na faktuře vlastní řádky, tady je zbytek pevné ceny.
+    fixed = { name: order.name, amountKc: Math.max(0, (detail?.stats.unbilledKc ?? 0) - (detail?.stats.unbilledExtrasKc ?? 0)) };
   }
-  return { order, sources, recordIds: records.map((r) => r.id), tripIds: trips.map((t) => t.id), workLog, workNotes, prefill: itemsFromWork(sources, description, fixed) };
+  const extras: WorkExtras = {
+    purchases: (await listExpenses(orderId)).filter((e) => e.rebill && e.invoiceBatchId === null).reverse().map((e) => ({ date: e.date, name: e.description || EXPENSE_LABEL[e.category], amountKc: purchaseBillKc(e) })),
+    items: (await listCustomItems(orderId)).filter((i) => i.invoiceBatchId === null).map((i) => ({ date: i.date, name: i.description, quantity: i.quantity, unit: i.unit, unitPriceKc: i.unitPriceKc, amountKc: customItemKc(i) })),
+  };
+  const workExtras = extras.purchases.length + extras.items.length > 0 ? extras : null;
+  const main = itemsFromWork(sources, description, fixed);
+  const prefill = [
+    ...(fixed && fixed.amountKc <= 0 && workExtras ? [] : main),
+    ...purchaseItems(extras.purchases, (await getSettings()).invoicePurchasesSplit),
+    ...customInvoiceItems(extras.items),
+  ];
+  return { order, sources, recordIds: records.map((r) => r.id), tripIds: trips.map((t) => t.id), workLog, workNotes, workExtras, prefill };
 }
 
 // --- nový koncept ---
@@ -302,6 +321,7 @@ export async function newInvoice(orderId: number | null): Promise<Invoice> {
     withWorkLog: work !== null,
     workLog: work ? work.workLog : null,
     workNotes: work ? work.workNotes : [],
+    workExtras: work ? work.workExtras : null,
     items,
     totalKc: invoiceTotal(items),
     invoiceBatchId: null,
@@ -328,6 +348,7 @@ export async function refreshDraft(inv: Invoice): Promise<Invoice> {
     number,
     workLog: work ? work.workLog : inv.workLog,
     workNotes: work ? work.workNotes : inv.workNotes,
+    workExtras: work ? work.workExtras : inv.workExtras,
     orderName: work?.order.name ?? inv.orderName,
     carries: await pendingCarries(inv.orderId),
   };
@@ -357,14 +378,14 @@ export async function saveInvoice(inv: Invoice): Promise<number> {
   const params = [
     inv.number, inv.numberManual ? 1 : 0, inv.orderId, inv.orderName, inv.clientId, JSON.stringify(inv.client), JSON.stringify(inv.supplier), inv.issueDate,
     inv.dueDays, addDaysIso(inv.issueDate, inv.dueDays), inv.payment, inv.withWorkLog ? 1 : 0, inv.workLog ? JSON.stringify(inv.workLog) : null, total,
-    JSON.stringify(inv.carries), JSON.stringify(inv.workNotes ?? []),
+    JSON.stringify(inv.carries), JSON.stringify(inv.workNotes ?? []), inv.workExtras ? JSON.stringify(inv.workExtras) : null,
   ];
   let id = inv.id;
   await db.withExclusiveTransactionAsync(async (txn) => {
     if (id) {
       await txn.runAsync(
         `UPDATE invoices SET number = ?, number_manual = ?, order_id = ?, order_name = ?, client_id = ?, client_json = ?, supplier_json = ?, issue_date = ?,
-           due_days = ?, due_date = ?, payment = ?, with_work_log = ?, work_log_json = ?, total_kc = ?, carry_json = ?, work_notes_json = ?, updated_at = ?
+           due_days = ?, due_date = ?, payment = ?, with_work_log = ?, work_log_json = ?, total_kc = ?, carry_json = ?, work_notes_json = ?, work_extras_json = ?, updated_at = ?
          WHERE id = ? AND status = 'draft'`,
         [...params, new Date().toISOString(), id]
       );
@@ -372,7 +393,7 @@ export async function saveInvoice(inv: Invoice): Promise<number> {
     } else {
       const r = await txn.runAsync(
         `INSERT INTO invoices (number, number_manual, order_id, order_name, client_id, client_json, supplier_json, issue_date, due_days, due_date, payment,
-           with_work_log, work_log_json, total_kc, carry_json, work_notes_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+           with_work_log, work_log_json, total_kc, carry_json, work_notes_json, work_extras_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
         params
       );
       id = r.lastInsertRowId;
@@ -395,7 +416,7 @@ export async function prepareIssue(inv: Invoice): Promise<{ invoice: Invoice; re
   const fresh = await refreshDraft(inv);
   const number = fresh.numberManual ? fresh.number : await suggestInvoiceNumber(fresh.issueDate);
   const invoice = { ...fresh, number };
-  return { invoice, remainder: invoice.orderId !== null ? remainderFor(invoice.items, invoice.workLog, invoice.carries) : null };
+  return { invoice, remainder: invoice.orderId !== null ? remainderFor(invoice.items, invoice.workLog, invoice.carries, invoice.workExtras) : null };
 }
 
 // Vystavení: zamkne snímek, přidělí číslo z řady (ruční číslo jen když je
@@ -411,7 +432,7 @@ export async function issueInvoice(inv: Invoice, remainderMode: RemainderMode | 
   if (await invoiceNumberTaken(ready.number, ready.id)) throw new Error(`Faktura č. ${ready.number} už byla vystavená (čísla se znovu nepoužívají).`);
   if (remainder && !remainderMode) throw new Error('Chybí volba, co se zbytkem hodin.');
   const work = ready.orderId !== null ? await orderWorkForInvoice(ready.orderId) : null;
-  const id = await saveInvoice({ ...ready, workLog: work ? work.workLog : ready.workLog, workNotes: work ? work.workNotes : ready.workNotes });
+  const id = await saveInvoice({ ...ready, workLog: work ? work.workLog : ready.workLog, workNotes: work ? work.workNotes : ready.workNotes, workExtras: work ? work.workExtras : ready.workExtras });
   const total = invoiceTotal(ready.items);
   const now = new Date().toISOString();
   const db = await getDb();
@@ -423,6 +444,7 @@ export async function issueInvoice(inv: Invoice, remainderMode: RemainderMode | 
       for (const rid of work.recordIds) await txn.runAsync('UPDATE day_work_records SET invoice_batch_id = ?, order_id = ? WHERE id = ? AND invoice_batch_id IS NULL', [batchId, work.order.id, rid]);
       for (const tid of work.tripIds) await txn.runAsync('UPDATE trips SET invoice_batch_id = ?, order_id = ? WHERE id = ? AND invoice_batch_id IS NULL', [batchId, work.order.id, tid]);
       await txn.runAsync('UPDATE order_expenses SET invoice_batch_id = ? WHERE order_id = ? AND invoice_batch_id IS NULL AND is_deleted = 0', [batchId, work.order.id]);
+      await txn.runAsync('UPDATE order_items SET invoice_batch_id = ? WHERE order_id = ? AND invoice_batch_id IS NULL AND is_deleted = 0', [batchId, work.order.id]);
       for (const c of ready.carries) await txn.runAsync('UPDATE invoices SET remainder_consumed_by = ? WHERE id = ? AND remainder_consumed_by IS NULL', [id, c.invoiceId]);
       if (work.order.status === 'done') await txn.runAsync("UPDATE orders SET status = 'invoiced' WHERE id = ?", [work.order.id]);
     }
@@ -511,7 +533,7 @@ export async function startCorrection(inv: Invoice): Promise<Invoice> {
 export async function correctionRemainder(inv: Invoice): Promise<{ remainder: Omit<InvoiceRemainder, 'mode'> | null; ask: boolean }> {
   const before = inv.id !== null ? await getInvoice(inv.id) : null;
   if (!before || before.orderId === null) return { remainder: null, ask: false };
-  const remainder = remainderFor(inv.items, before.workLog, before.carries);
+  const remainder = remainderFor(inv.items, before.workLog, before.carries, before.workExtras);
   return { remainder, ask: remainder !== null && remainder.hours !== before.remainder?.hours };
 }
 

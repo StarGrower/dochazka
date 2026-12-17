@@ -7,6 +7,7 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
+import OrderEntrySheet, { type EntryTarget } from '@/components/OrderEntrySheet';
 import SafeScreen from '@/components/SafeScreen';
 import ScreenHeader from '@/components/ScreenHeader';
 import ScreenModal, { ModalBarButton } from '@/components/ScreenModal';
@@ -21,14 +22,14 @@ export default function OrderItemScreen() {
   const { id, item, worker } = useLocalSearchParams<{ id: string; item: string; worker?: string }>();
   const [data, setData] = useState<OrderItem | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
+  const [target, setTarget] = useState<EntryTarget | null>(null); // úprava ručního záznamu
 
-  useFocusEffect(
-    useCallback(() => {
-      getOrderItem(Number(id), item, worker ? Number(worker) : null)
-        .then((d) => (d ? setData(d) : router.back()))
-        .catch((e) => Alert.alert('Rozpis se nenačetl', e instanceof Error ? e.message : String(e)));
-    }, [id, item, worker])
-  );
+  const load = useCallback(() => {
+    getOrderItem(Number(id), item, worker ? Number(worker) : null)
+      .then((d) => (d ? setData(d) : router.back()))
+      .catch((e) => Alert.alert('Rozpis se nenačetl', e instanceof Error ? e.message : String(e)));
+  }, [id, item, worker]);
+  useFocusEffect(load);
 
   if (!data) {
     return (
@@ -42,7 +43,10 @@ export default function OrderItemScreen() {
   const person = item.startsWith('clovek');
   const totals = itemTotals(data);
   const openTrip = (t: ItemTrip) => router.push(`/day/${t.date}?trip=${t.id}`);
-  const open = (r: ItemRow) => (r.trip ? openTrip(r.trip) : router.push(r.kind === 'record' ? `/day/${r.date}?record=${r.id}` : `/day/${r.date}`));
+  // Ruční jízda, nákup a položka se otevřou k úpravě, ostatní v detailu dne.
+  const editTarget = (r: ItemRow): EntryTarget | null =>
+    r.trip?.manual ? { kind: 'trip', id: r.id } : r.kind === 'expense' || r.kind === 'purchase' ? { kind: 'purchase', id: r.id } : r.kind === 'item' ? { kind: 'item', id: r.id } : null;
+  const open = (r: ItemRow) => editTarget(r) ? setTarget(editTarget(r)) : (r.trip ? openTrip(r.trip) : router.push(r.kind === 'record' ? `/day/${r.date}?record=${r.id}` : `/day/${r.date}`));
   const showPhoto = async (photoId: number) => {
     const p = await getPhotoBase64(photoId).catch(() => null);
     if (p) setPhoto(p);
@@ -54,16 +58,16 @@ export default function OrderItemScreen() {
     const title = r.trip ? `${r.trip.from} → ${r.trip.to}` : r.kind === 'record' && !person ? r.place : r.what;
     const numbers = [r.trip ? tripKmText(r.trip) : rowQuantity(r), rowRate(r)].filter(Boolean).join(' × ');
     return (
-      <TouchableOpacity style={styles.row} onPress={() => open(r)} accessibilityHint="Otevře detail dne">
+      <TouchableOpacity style={styles.row} onPress={() => open(r)} accessibilityHint={editTarget(r) ? 'Otevře úpravu' : 'Otevře detail dne'}>
         <View style={styles.head}>
           <Text style={styles.date}>
-            {formatDayLabel(r.date)}
+            {r.date ? formatDayLabel(r.date) : 'bez data'}
             {r.time ? <Text style={styles.sub}>  {r.time}</Text> : null}
           </Text>
           <Text style={styles.amount}>{rowAmount(r)} ›</Text>
         </View>
         {!!title && <Text style={styles.text}>{title}</Text>}
-        {person && !!r.place && <Text style={styles.sub}>{r.place}</Text>}
+        {(person || r.kind === 'purchase') && !!r.place && <Text style={styles.sub}>{r.place}</Text>}
         {!!(numbers || (r.who && !person)) && <Text style={styles.sub}>{[person ? '' : r.who, numbers].filter(Boolean).join(' · ')}</Text>}
         {r.trip && <Text style={styles.sub}>{[r.what, r.why].join(' · ')}</Text>}
         {r.noLocation && <Text style={styles.tag}>{NO_LOCATION_LABEL}</Text>}
@@ -120,6 +124,7 @@ export default function OrderItemScreen() {
           ) : null
         }
       />
+      <OrderEntrySheet orderId={data.order.id} target={target} onClose={() => setTarget(null)} onSaved={load} />
       <ScreenModal visible={photo !== null} onClose={() => setPhoto(null)} footer={<ModalBarButton label="Zavřít" onPress={() => setPhoto(null)} primary />}>
         {photo && <Image source={{ uri: `data:image/jpeg;base64,${photo}` }} style={StyleSheet.absoluteFill} resizeMode="contain" />}
       </ScreenModal>

@@ -15,6 +15,7 @@ import {
   assignToOrder,
   getOrder,
   listOrphanExpenses,
+  listOrphanItems,
   listPeople,
   listUnassignedRecords,
   listUnassignedTrips,
@@ -22,7 +23,8 @@ import {
   type UnassignedTrip,
 } from '@/lib/orders';
 import { EXPENSE_LABEL } from '@/lib/orderReport';
-import type { Order, OrderExpense, Person, Place } from '@/lib/types';
+import { customItemKc, customItemQuantity } from '@/lib/orderStats';
+import type { CustomItem, Order, OrderExpense, Person, Place } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type Tab = 'records' | 'trips' | 'expenses';
@@ -46,6 +48,7 @@ export default function AssignWorkScreen() {
   const [records, setRecords] = useState<UnassignedRecord[] | null>(null);
   const [trips, setTrips] = useState<UnassignedTrip[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [items, setItems] = useState<(CustomItem & { orderName: string })[]>([]);
   const [places, setPlaces] = useState<Place[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [tab, setTab] = useState<Tab>('records');
@@ -62,6 +65,7 @@ export default function AssignWorkScreen() {
     setRecords(await listUnassignedRecords());
     setTrips(await listUnassignedTrips());
     setExpenses(await listOrphanExpenses());
+    setItems(await listOrphanItems());
     setPlaces(await listPlaces(true));
     setPeople(await listPeople(true));
     setSelected(new Set());
@@ -108,7 +112,7 @@ export default function AssignWorkScreen() {
   const workerOptions = [...new Set([...(records ?? []).map((r) => r.workerId), ...trips.map((t) => t.driverId)])];
 
   const keysOfTab = (t: Tab) =>
-    t === 'records' ? fRecords.map((r) => `r${r.id}`) : t === 'trips' ? fTrips.map((x) => `t${x.id}`) : fExpenses.map((e) => `e${e.id}`);
+    t === 'records' ? fRecords.map((r) => `r${r.id}`) : t === 'trips' ? fTrips.map((x) => `t${x.id}`) : [...fExpenses.map((e) => `e${e.id}`), ...items.map((i) => `p${i.id}`)];
   const tabKeys = keysOfTab(tab);
   const allOn = tabKeys.length > 0 && tabKeys.every((k) => selected.has(k));
 
@@ -140,7 +144,7 @@ export default function AssignWorkScreen() {
     const go = async () => {
       setBusy(true);
       try {
-        await assignToOrder(order.id, { recordIds, tripIds, expenseIds });
+        await assignToOrder(order.id, { recordIds, tripIds, expenseIds, itemIds: ids('p') });
         router.back();
       } finally {
         setBusy(false);
@@ -175,7 +179,7 @@ export default function AssignWorkScreen() {
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
         {chip(`Práce (${fRecords.length})`, tab === 'records', () => setTab('records'), 'tr')}
         {chip(`Přejezdy (${fTrips.length})`, tab === 'trips', () => setTab('trips'), 'tt')}
-        {chip(`Výdaje (${fExpenses.length})`, tab === 'expenses', () => setTab('expenses'), 'te')}
+        {chip(`Výdaje a položky (${fExpenses.length + items.length})`, tab === 'expenses', () => setTab('expenses'), 'te')}
       </ScrollView>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
         {order && (order.dateFrom || order.dateTo) ? chip('Období zakázky', period === 'order', () => setPeriod('order'), 'po') : null}
@@ -195,7 +199,7 @@ export default function AssignWorkScreen() {
           {workerOptions.map((w) => chip(personName(w), workerFilter === w, () => setWorkerFilter(w), `w${w}`))}
         </ScrollView>
       )}
-      {tab === 'expenses' && <Text style={styles.hint}>Výdaje patří vždy zakázce - tady jsou výdaje smazaných zakázek.</Text>}
+      {tab === 'expenses' && <Text style={styles.hint}>Výdaje a vlastní položky patří vždy zakázce - tady jsou ze smazaných zakázek.</Text>}
       {tabKeys.length > 0 && (
         <TouchableOpacity style={styles.allRow} onPress={toggleAll}>
           {check(allOn)}
@@ -217,16 +221,24 @@ export default function AssignWorkScreen() {
       : tab === 'trips'
         ? fTrips.map((t) => ({
             key: `t${t.id}`,
-            title: `${cz(toIsoDate(new Date(t.startAt)))} · ${placeName(t.fromPlaceId)} → ${placeName(t.toPlaceId)}`,
+            title: `${cz(toIsoDate(new Date(t.startAt)))} · ${t.fromText || placeName(t.fromPlaceId)} → ${t.toText || placeName(t.toPlaceId)}`,
             sub: [personName(t.driverId), t.isPrivate ? 'zatím soukromá' : null].filter(Boolean).join(' · '),
             right: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`,
           }))
-        : fExpenses.map((e) => ({
+        : [
+          ...fExpenses.map((e) => ({
             key: `e${e.id}`,
             title: `${cz(e.date)} · ${EXPENSE_LABEL[e.category]}${e.description ? ` · ${e.description}` : ''}`,
             sub: `ze smazané zakázky ${e.orderName}`,
             right: formatKc(e.amountKc),
-          }));
+          })),
+          ...items.map((i) => ({
+            key: `p${i.id}`,
+            title: `${i.date ? `${cz(i.date)} · ` : ''}${i.description} · ${customItemQuantity(i)}`,
+            sub: `položka ze smazané zakázky ${i.orderName}`,
+            right: formatKc(customItemKc(i)),
+          })),
+        ];
 
   return (
     <SafeScreen style={styles.container}>

@@ -24,7 +24,7 @@ export interface SyncEntity {
   // Sloupce přidané po verzi 14 a jejich výchozí hodnota. Výchozí hodnota se
   // do záznamu nepíše: otisk starších záznamů zůstane stejný jako před
   // aktualizací, jinak by první přenos po ní hlásil rozdíly, které nejsou.
-  added?: Record<string, number>;
+  added?: Record<string, number | string | null>;
 }
 
 export const SYNC_ENTITIES: SyncEntity[] = [
@@ -35,7 +35,12 @@ export const SYNC_ENTITIES: SyncEntity[] = [
   { table: 'clients', refs: { author_id: 'people' } },
   { table: 'orders', refs: { client_id: 'clients', author_id: 'people' } }, // + místa zakázky (order_places)
   { table: 'invoice_batches', refs: { order_id: 'orders', author_id: 'people' } },
-  { table: 'order_expenses', refs: { order_id: 'orders', invoice_batch_id: 'invoice_batches', author_id: 'people' } },
+  {
+    table: 'order_expenses',
+    refs: { order_id: 'orders', invoice_batch_id: 'invoice_batches', paid_by: 'people', author_id: 'people' },
+    added: { shop: '', doc_number: '', paid_by: null, note: '', rebill: 0, markup_pct: 0 },
+  },
+  { table: 'order_items', refs: { order_id: 'orders', invoice_batch_id: 'invoice_batches', author_id: 'people' } },
   { table: 'day_notes', naturalKey: ['date'] },
   {
     table: 'day_work_records',
@@ -59,7 +64,7 @@ export const SYNC_ENTITIES: SyncEntity[] = [
     softRefs: ['work_record_id'],
     geo: ['from_latitude', 'from_longitude', 'to_latitude', 'to_longitude'],
     skip: ['logged_at'],
-    added: { is_business: 0 },
+    added: { is_business: 0, is_manual: 0, from_text: '', to_text: '' },
   },
   { table: 'photos', skip: ['data'] }, // obrázek je v balíčku jako soubor
   { table: 'service_items', refs: { category_id: 'work_categories' } },
@@ -86,6 +91,7 @@ export const SYNC_ENTITIES: SyncEntity[] = [
     table: 'invoices',
     refs: { order_id: 'orders', client_id: 'clients', invoice_batch_id: 'invoice_batches', remainder_consumed_by: 'invoices', author_id: 'people' },
     softRefs: ['remainder_consumed_by'],
+    added: { work_extras_json: null },
   },
   { table: 'settings', naturalKey: ['key'] }, // jen SHARED_SETTINGS
   { table: 'side_incomes' }, // jen na výslovnou volbu, viz isSideIncome
@@ -99,6 +105,7 @@ export const SHARED_SETTINGS = [
   'week_starts_monday', 'logbook_allowance_kc_per_km', 'min_trip_meters',
   'profile_name', 'profile_ico', 'profile_dic', 'profile_address', 'profile_phone', 'profile_email',
   'bank_account', 'default_due_days', 'vat_payer', 'registry_text', 'report_day_order', 'invoice_day_order', 'invoice_reminder_template',
+  'purchase_markup_pct', 'invoice_purchases_split',
   'recent_custom_colors',
 ];
 
@@ -125,6 +132,25 @@ export const SIDE_INCOMES_TABLE_SQL = `
     amount_kc REAL NOT NULL,
     payment TEXT NOT NULL DEFAULT 'cash',
     note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT
+  );
+`;
+
+export const ORDER_ITEMS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT NOT NULL UNIQUE DEFAULT (${UUID_SQL}),
+    order_id INTEGER NOT NULL,
+    date TEXT,
+    description TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    unit TEXT NOT NULL,
+    unit_price_kc REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    invoice_batch_id INTEGER,
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    author_id INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (${NOW_SQL}),
     updated_at TEXT
   );
 `;

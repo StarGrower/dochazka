@@ -12,12 +12,13 @@ import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
 import { czIban, formatCzAccount, formatIban, parseCzAccount } from '@/lib/bankAccount';
 import { getSettings, updateSettings } from '@/lib/db';
+import { formatDecimal, parseDecimal } from '@/lib/invoiceCalc';
 import { REMINDER_FIELDS } from '@/lib/invoiceReminderText';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type ProfileField = 'profileName' | 'profileIco' | 'profileDic' | 'profileAddress' | 'profilePhone' | 'profileEmail';
-type Values = Pick<AppSettings, ProfileField | 'bankAccount' | 'registryText' | 'vatPayer' | 'invoiceReminderTemplate'> & { dueDays: string };
+type Values = Pick<AppSettings, ProfileField | 'bankAccount' | 'registryText' | 'vatPayer' | 'invoiceReminderTemplate' | 'invoicePurchasesSplit'> & { dueDays: string; markup: string };
 
 const FIELDS: { key: ProfileField; label: string; placeholder: string; keyboard?: 'number-pad' | 'phone-pad' | 'email-address'; multiline?: boolean }[] = [
   { key: 'profileName', label: 'Jméno / firma', placeholder: 'Jan Novák' },
@@ -48,6 +49,8 @@ export default function MojeUdajeScreen() {
       vatPayer: s.vatPayer,
       invoiceReminderTemplate: s.invoiceReminderTemplate,
       dueDays: String(s.defaultDueDays),
+      markup: formatDecimal(s.purchaseMarkupPct),
+      invoicePurchasesSplit: s.invoicePurchasesSplit,
     });
   }, []);
 
@@ -86,6 +89,12 @@ export default function MojeUdajeScreen() {
     const days = text !== '' && Number.isFinite(n) && n >= 0 && n <= 365 ? n : DEFAULT_SETTINGS.defaultDueDays;
     setValues((v) => (v ? { ...v, dueDays: String(days) } : v));
     await updateSettings({ defaultDueDays: days });
+  };
+
+  const saveMarkup = async (text: string) => {
+    const pct = Math.max(0, parseDecimal(text) ?? DEFAULT_SETTINGS.purchaseMarkupPct);
+    setValues((v) => (v ? { ...v, markup: formatDecimal(pct) } : v));
+    await updateSettings({ purchaseMarkupPct: pct });
   };
 
   // Prázdný text = zpátky výchozí.
@@ -164,6 +173,28 @@ export default function MojeUdajeScreen() {
             );
           })}
         </View>
+
+        <Text style={styles.label}>Výchozí přirážka k nákupu (%)</Text>
+        <View style={styles.dueRow}>
+          <TextInput
+            style={[styles.input, styles.dueInput]}
+            value={values.markup}
+            onChangeText={(t) => setValues((v) => (v ? { ...v, markup: t } : v))}
+            onBlur={() => saveMarkup(values.markup)}
+            keyboardType="decimal-pad"
+            inputAccessoryViewID={KEYBOARD_ACCESSORY_ID}
+          />
+        </View>
+        <Text style={styles.hint}>Pro nové nákupy v zakázkách, u každého jde změnit.</Text>
+        <ToggleRow
+          label="Na faktuře rozepsat po nákupech"
+          description={values.invoicePurchasesSplit ? 'Každý nákup je samostatná položka' : 'Všechny nákupy jsou jedna položka „Materiál a nákupy“'}
+          value={values.invoicePurchasesSplit}
+          onValueChange={(v) => {
+            setValues((x) => (x ? { ...x, invoicePurchasesSplit: v } : x));
+            updateSettings({ invoicePurchasesSplit: v });
+          }}
+        />
 
         <ToggleRow
           label="Plátce DPH"

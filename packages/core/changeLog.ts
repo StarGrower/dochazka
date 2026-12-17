@@ -25,6 +25,7 @@ const SETTING: Record<string, string> = {
   weekend_surcharge_pct: 'Příplatek víkend %', holiday_surcharge_pct: 'Příplatek svátek %', day_note_required: 'Povinná poznámka', week_starts_monday: 'Týden od pondělí',
   logbook_allowance_kc_per_km: 'Náhrada za km', min_trip_meters: 'Nejkratší přejezd (m)', profile_name: 'Jméno', profile_ico: 'IČO', profile_dic: 'DIČ', profile_address: 'Adresa',
   profile_phone: 'Telefon', profile_email: 'E-mail', bank_account: 'Číslo účtu', default_due_days: 'Splatnost (dní)', vat_payer: 'Plátce DPH', registry_text: 'Zápis v rejstříku',
+  purchase_markup_pct: 'Výchozí přirážka k nákupu %', invoice_purchases_split: 'Nákupy na faktuře rozepsat',
   report_day_order: 'Řazení výkazu', invoice_day_order: 'Řazení výpisu prací', invoice_reminder_template: 'Text upomínky',
 };
 const WORD: Record<string, string> = {
@@ -36,7 +37,7 @@ export function changeValue(col: string, v: Value): string | null {
   if (col === 'unit' || col === 'default_unit') return UNIT_SHORT[v as RateUnit] ?? String(v);
   if (col === 'status') return STATUS[String(v)] ?? String(v);
   if (/^(payment|price_mode|category)$/.test(col)) return WORD[String(v)] ?? String(v);
-  if (/^(is_|billable$|invoice_batch_id$)/.test(col)) return v ? 'ano' : 'ne';
+  if (/^(is_|billable$|rebill$|invoice_batch_id$)/.test(col)) return v ? 'ano' : 'ne';
   if (/_kc$/.test(col)) return formatKc(Number(v));
   if (/_at$/.test(col)) return new Date(String(v)).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: 'numeric', minute: '2-digit' });
   if (/^(date|date_from|date_to|issue_date|due_date)$/.test(col)) return new Date(`${String(v)}T12:00:00`).toLocaleDateString('cs-CZ');

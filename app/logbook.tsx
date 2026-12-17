@@ -446,7 +446,7 @@ export default function LogbookScreen() {
         <TouchableOpacity style={[styles.row, t.isPrivate && styles.rowPrivate]} onPress={() => openTrip(t)}>
           <View style={styles.flex}>
             <Text style={styles.rowTitle} numberOfLines={1}>
-              {hm(t.startAt)}–{hm(t.endAt)} · {t.fromLabel} → {t.toLabel}
+              {t.isManual ? 'ruční jízda' : `${hm(t.startAt)}–${hm(t.endAt)}`} · {t.fromLabel} → {t.toLabel}
             </Text>
             {t.purpose ? (
               <Text style={styles.rowSub} numberOfLines={1}>
@@ -523,7 +523,7 @@ export default function LogbookScreen() {
           <>
             <Text style={styles.modalTitle}>JÍZDA</Text>
             <Text style={styles.modalSub}>
-              {dayLabel(editing.startAt)} {hm(editing.startAt)}–{hm(editing.endAt)} · {editing.fromLabel} → {editing.toLabel}
+              {dayLabel(editing.startAt)} {editing.isManual ? 'ruční jízda' : `${hm(editing.startAt)}–${hm(editing.endAt)}`} · {editing.fromLabel} → {editing.toLabel}
             </Text>
             <Text style={styles.hint}>
               {km1(editing.km)} km

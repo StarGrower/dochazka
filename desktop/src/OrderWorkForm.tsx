@@ -1,7 +1,7 @@
 // Okno „Přidat práci“ v zakázce: ruční záznam bez místa a polohy.
 // Pravidla a cena: packages/core/orderWork.ts.
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { todayIso } from '../../packages/core/format';
 import { hoursFromTimes, orderWorkDraft, saveOrderWork, type OrderWorkDraft } from '../../packages/core/orderWork';
@@ -16,11 +16,12 @@ interface Props {
   categories: WorkCategory[]; // i smazané
   people: Person[];
   settings: AppSettings;
+  tabs?: ReactNode; // výběr druhu záznamu (OrderEntry.tsx)
   onClose(): void;
   onSaved(warning: string | null): void;
 }
 
-export default function OrderWorkForm({ orderId, original, categories, people, settings, onClose, onSaved }: Props) {
+export default function OrderWorkForm({ orderId, original, categories, people, settings, tabs, onClose, onSaved }: Props) {
   const [d, setDraft] = useState<OrderWorkDraft>(() => (original ? orderWorkDraft(original) : { date: todayIso(), categoryId: null, workerId: ME_ID, timeFrom: '', timeTo: '', hours: null, note: '' }));
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -49,6 +50,7 @@ export default function OrderWorkForm({ orderId, original, categories, people, s
         <button className="btn p" disabled={saving} onClick={() => void save()}>Uložit práci</button>
       </>
     }>
+      {tabs}
       <p className="muted small">Ruční záznam bez místa a polohy. Vyplň čas od–do, nebo jen počet hodin.</p>
       <div className="form">
         <label>Datum</label><span className="f"><input type="date" style={{ width: 150 }} aria-label="Datum" value={d.date} onChange={(e) => set({ date: e.target.value })} /></span>

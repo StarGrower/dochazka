@@ -16,7 +16,7 @@ const ANY_SCHEMA = Number.MAX_SAFE_INTEGER;
 
 const LABELS: Record<string, string> = {
   people: 'lidé', machine_templates: 'šablony strojů', work_categories: 'stroje a práce', places: 'místa', clients: 'odběratelé', orders: 'zakázky',
-  invoice_batches: 'podklady k fakturaci', order_expenses: 'výdaje', day_notes: 'poznámky ke dnům', day_work_records: 'zápisy práce', visits: 'pobyty',
+  invoice_batches: 'podklady k fakturaci', order_expenses: 'výdaje', order_items: 'položky zakázek', day_notes: 'poznámky ke dnům', day_work_records: 'zápisy práce', visits: 'pobyty',
   trips: 'přejezdy', photos: 'fotky', service_items: 'servisní plán', service_records: 'servisní záznamy', defects: 'závady', fuel_entries: 'tankování',
   fuel_stock_moves: 'zásoba paliva', counter_readings: 'odečty počitadel', logbook_gaps: 'mezery knihy jízd', logbook_months: 'uzavřené měsíce',
   place_suggestions: 'návrhy strojů pro místa', invoices: 'faktury', settings: 'společná nastavení',

@@ -14,9 +14,9 @@
 import { compareStart } from './dayOrder';
 import { getDayNotesBetween, getDb, getVisitsForDay, listCategories, listPlaces } from './db';
 import { toIsoDate } from './format';
-import { computeOrderStats, type OrderStats } from './orderStats';
+import { computeOrderStats, purchaseBillKc, type OrderStats } from './orderStats';
 import { tripKm } from './tripPlan';
-import { ME_ID, type Client, type InvoiceCarry, type ExpenseCategory, type InvoiceBatch, type Order, type OrderExpense, type OrderPriceMode, type OrderStatus, type Person } from './types';
+import { ME_ID, type Client, type CustomItem, type InvoiceCarry, type InvoiceBatch, type Order, type OrderExpense, type OrderPriceMode, type OrderStatus, type Person } from './types';
 
 // --- odběratelé ---
 
@@ -222,40 +222,52 @@ export interface UnassignedTrip {
   toPlaceId: number | null;
   driverId: number;
   isPrivate: boolean; // zatím soukromá (nepatří k práci); zakázka z ní udělá služební
+  fromText: string; // ruční jízda
+  toText: string;
 }
 
 export async function listUnassignedTrips(): Promise<UnassignedTrip[]> {
   const db = await getDb();
   const eff = await effectiveOrders();
   const rows = (
-    await db.getAllAsync<{ id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; from_place_id: number | null; to_place_id: number | null; driver_id: number }>(
-      `SELECT id, start_at, distance_m, road_distance_m, km_override, from_place_id, to_place_id, driver_id FROM trips
+    await db.getAllAsync<{ id: number; start_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; from_place_id: number | null; to_place_id: number | null; driver_id: number; from_text: string; to_text: string }>(
+      `SELECT id, start_at, distance_m, road_distance_m, km_override, from_place_id, to_place_id, driver_id, from_text, to_text FROM trips
        WHERE is_deleted = 0 AND is_private = 0 AND invoice_batch_id IS NULL ORDER BY start_at DESC`
     )
   ).filter((t) => (eff.trips.get(t.id) ?? null) === null);
   return rows.map((t) => ({
     id: t.id, startAt: t.start_at, km: tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }),
     fromPlaceId: t.from_place_id, toPlaceId: t.to_place_id, driverId: t.driver_id, isPrivate: eff.privateTrips.has(t.id),
+    fromText: t.from_text, toText: t.to_text,
   }));
 }
 
-// Výdaje patří vždy zakázce - "nepřiřazené" = výdaje smazaných zakázek.
+// Výdaje a položky patří vždy zakázce - "nepřiřazené" = ze smazaných zakázek.
 export async function listOrphanExpenses(): Promise<(OrderExpense & { orderName: string })[]> {
   const db = await getDb();
-  return db.getAllAsync(
-    `SELECT e.id, e.order_id as orderId, e.date, e.amount_kc as amountKc, e.description, e.category, e.invoice_batch_id as invoiceBatchId, o.name as orderName
-     FROM order_expenses e JOIN orders o ON o.id = e.order_id
+  const rows = await db.getAllAsync<ExpenseRow & { orderName: string }>(
+    `SELECT ${EXPENSE_COLUMNS}, o.name as orderName FROM order_expenses e JOIN orders o ON o.id = e.order_id
      WHERE e.is_deleted = 0 AND e.invoice_batch_id IS NULL AND o.is_deleted = 1 ORDER BY e.date DESC`
+  );
+  return rows.map((r) => ({ ...mapExpense(r), orderName: r.orderName }));
+}
+
+export async function listOrphanItems(): Promise<(CustomItem & { orderName: string })[]> {
+  const db = await getDb();
+  return db.getAllAsync(
+    `SELECT ${ITEM_COLUMNS}, o.name as orderName FROM order_items i JOIN orders o ON o.id = i.order_id
+     WHERE i.is_deleted = 0 AND i.invoice_batch_id IS NULL AND o.is_deleted = 1 ORDER BY i.date DESC, i.id DESC`
   );
 }
 
 // Hromadně a ručně (automatika je pak nezmění). Vyfakturované se přeskočí.
-export async function assignToOrder(orderId: number, ids: { recordIds: number[]; tripIds: number[]; expenseIds: number[] }): Promise<void> {
+export async function assignToOrder(orderId: number, ids: { recordIds: number[]; tripIds: number[]; expenseIds: number[]; itemIds?: number[] }): Promise<void> {
   const db = await getDb();
   await db.withExclusiveTransactionAsync(async (txn) => {
     for (const id of ids.recordIds) await txn.runAsync('UPDATE day_work_records SET order_id = ?, order_manual = 1 WHERE id = ? AND invoice_batch_id IS NULL', [orderId, id]);
     for (const id of ids.tripIds) await txn.runAsync('UPDATE trips SET order_id = ?, order_manual = 1 WHERE id = ? AND invoice_batch_id IS NULL', [orderId, id]);
     for (const id of ids.expenseIds) await txn.runAsync('UPDATE order_expenses SET order_id = ? WHERE id = ? AND invoice_batch_id IS NULL', [orderId, id]);
+    for (const id of ids.itemIds ?? []) await txn.runAsync('UPDATE order_items SET order_id = ? WHERE id = ? AND invoice_batch_id IS NULL', [orderId, id]);
   });
 }
 
@@ -362,25 +374,36 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
 
 // --- výdaje ---
 
-export async function listExpenses(orderId: number): Promise<OrderExpense[]> {
+type ExpenseRow = Omit<OrderExpense, 'rebill'> & { rebill: number };
+const EXPENSE_COLUMNS = `e.id, e.order_id as orderId, e.date, e.amount_kc as amountKc, e.description, e.category, e.invoice_batch_id as invoiceBatchId,
+  e.shop, e.doc_number as docNumber, e.paid_by as paidBy, e.note, e.rebill, e.markup_pct as markupPct`;
+const mapExpense = (r: ExpenseRow): OrderExpense => ({
+  id: r.id, orderId: r.orderId, date: r.date, amountKc: r.amountKc, description: r.description, category: r.category, invoiceBatchId: r.invoiceBatchId,
+  shop: r.shop, docNumber: r.docNumber, paidBy: r.paidBy, note: r.note, rebill: r.rebill === 1, markupPct: r.markupPct,
+});
+const ITEM_COLUMNS = 'i.id, i.order_id as orderId, i.date, i.description, i.quantity, i.unit, i.unit_price_kc as unitPriceKc, i.note, i.invoice_batch_id as invoiceBatchId';
+
+// `deleted`: smazané (koš zakázky).
+export async function listExpenses(orderId: number, deleted = false): Promise<OrderExpense[]> {
   const db = await getDb();
-  return db.getAllAsync<OrderExpense>(
-    `SELECT id, order_id as orderId, date, amount_kc as amountKc, description, category, invoice_batch_id as invoiceBatchId
-     FROM order_expenses WHERE order_id = ? AND is_deleted = 0 ORDER BY date DESC`,
-    [orderId]
-  );
+  return (await db.getAllAsync<ExpenseRow>(`SELECT ${EXPENSE_COLUMNS} FROM order_expenses e WHERE e.order_id = ? AND e.is_deleted = ? ORDER BY e.date DESC, e.id DESC`, [orderId, deleted ? 1 : 0])).map(mapExpense);
 }
 
-export async function addExpense(orderId: number, e: { date: string; amountKc: number; description: string; category: ExpenseCategory }): Promise<void> {
+export async function listCustomItems(orderId: number, deleted = false): Promise<CustomItem[]> {
   const db = await getDb();
-  await db.runAsync('INSERT INTO order_expenses (order_id, date, amount_kc, description, category) VALUES (?, ?, ?, ?, ?)', [
-    orderId, e.date, e.amountKc, e.description, e.category,
+  return db.getAllAsync<CustomItem>(`SELECT ${ITEM_COLUMNS} FROM order_items i WHERE i.order_id = ? AND i.is_deleted = ? ORDER BY i.date, i.id`, [orderId, deleted ? 1 : 0]);
+}
+
+// Nepřeúčtovaný výdaj žádná faktura nezamyká, do zákazníkovy částky nevstoupil.
+export const expenseLocked = (e: OrderExpense) => e.rebill && e.invoiceBatchId !== null;
+
+type ExpenseFields = Pick<OrderExpense, 'date' | 'amountKc' | 'description' | 'category'> & Partial<Pick<OrderExpense, 'shop' | 'docNumber' | 'paidBy' | 'note' | 'rebill' | 'markupPct'>>;
+
+export async function addExpense(orderId: number, e: ExpenseFields): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('INSERT INTO order_expenses (order_id, date, amount_kc, description, category, shop, doc_number, paid_by, note, rebill, markup_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    orderId, e.date, e.amountKc, e.description, e.category, e.shop ?? '', e.docNumber ?? '', e.paidBy ?? null, e.note ?? '', e.rebill ? 1 : 0, e.markupPct ?? 0,
   ]);
-}
-
-export async function deleteExpense(id: number): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('UPDATE order_expenses SET is_deleted = 1 WHERE id = ?', [id]);
 }
 
 // --- podklady k faktuře ---
@@ -414,6 +437,7 @@ export async function createInvoiceBatch(order: Order, totalKc: number, note: st
     for (const id of tripIds) await txn.runAsync('UPDATE trips SET invoice_batch_id = ?, order_id = ? WHERE id = ? AND invoice_batch_id IS NULL', [batchId, order.id, id]);
     if (workerId === null) {
       await txn.runAsync('UPDATE order_expenses SET invoice_batch_id = ? WHERE order_id = ? AND invoice_batch_id IS NULL AND is_deleted = 0', [batchId, order.id]);
+      await txn.runAsync('UPDATE order_items SET invoice_batch_id = ? WHERE order_id = ? AND invoice_batch_id IS NULL AND is_deleted = 0', [batchId, order.id]);
     }
     if (order.status === 'done') await txn.runAsync("UPDATE orders SET status = 'invoiced' WHERE id = ?", [order.id]);
   });
@@ -443,7 +467,7 @@ export async function deleteInvoiceBatch(batch: InvoiceBatch): Promise<void> {
       [batch.id]
     );
     await txn.runAsync("UPDATE invoices SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE invoice_batch_id = ? AND status != 'draft'", [now, now, batch.id]);
-    for (const table of ['day_work_records', 'trips', 'order_expenses']) {
+    for (const table of ['day_work_records', 'trips', 'order_expenses', 'order_items']) {
       await txn.runAsync(`UPDATE ${table} SET invoice_batch_id = NULL WHERE invoice_batch_id = ?`, [batch.id]);
     }
   });
@@ -469,6 +493,7 @@ export interface OrderDetail {
   order: Order;
   stats: OrderStats;
   expenses: OrderExpense[];
+  items: CustomItem[];
   batches: InvoiceBatch[];
   fuelParts: FuelPart[];
   firstDate: string | null;
@@ -575,6 +600,10 @@ export interface OrderTripRow {
   isEstimate: boolean;
   orderManual: boolean;
   invoiceBatchId: number | null;
+  isManual: boolean; // zapsaná rukou: bez času a trasy
+  fromText: string;
+  toText: string;
+  note: string;
 }
 
 // Přejezdy bez km v Práci a strojích (jinak by se počítaly dvakrát).
@@ -583,9 +612,10 @@ export async function orderTrips(orderId: number, workerId: number | null, eff: 
   const rows = await db.getAllAsync<{
     id: number; start_at: string; end_at: string; distance_m: number; road_distance_m: number | null; km_override: number | null; vehicle_category_id: number | null;
     vehicle_name: string | null; invoice_batch_id: number | null; from_place_id: number | null; to_place_id: number | null; driver_id: number | null; is_estimate: number; order_manual: number;
+    is_manual: number; from_text: string; to_text: string; purpose: string | null;
   }>(
     `SELECT t.id, t.start_at, t.end_at, t.distance_m, t.road_distance_m, t.km_override, t.vehicle_category_id, c.name as vehicle_name, t.invoice_batch_id,
-       t.from_place_id, t.to_place_id, t.driver_id, t.is_estimate, t.order_manual
+       t.from_place_id, t.to_place_id, t.driver_id, t.is_estimate, t.order_manual, t.is_manual, t.from_text, t.to_text, t.purpose
      FROM trips t LEFT JOIN work_categories c ON c.id = t.vehicle_category_id
      WHERE t.is_deleted = 0 ${workerId !== null ? 'AND t.driver_id = ?' : ''}
        AND (t.work_record_id IS NULL OR NOT EXISTS (SELECT 1 FROM day_work_records r WHERE r.id = t.work_record_id))
@@ -601,11 +631,12 @@ export async function orderTrips(orderId: number, workerId: number | null, eff: 
       km: tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }),
       rateKc: (t.vehicle_category_id !== null ? rates.byId.get(t.vehicle_category_id) : undefined) ?? rates.defaultRate,
       isEstimate: t.is_estimate === 1 && t.km_override === null, orderManual: t.order_manual === 1, invoiceBatchId: t.invoice_batch_id,
+      isManual: t.is_manual === 1, fromText: t.from_text, toText: t.to_text, note: t.purpose ?? '',
     }));
 }
 
 // workerId: přehled jen pro jednoho pracovníka (podklad, export); bez
-// výdajů, ty patří celé zakázce.
+// výdajů, nákupů a položek, ty patří celé zakázce.
 export async function getOrderDetail(orderId: number, workerId: number | null = null, effIn?: EffectiveOrders): Promise<OrderDetail | null> {
   const order = await getOrder(orderId);
   if (!order) return null;
@@ -613,14 +644,16 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
   const records = await orderRecords(orderId, workerId, eff);
   const trips = await orderTrips(orderId, workerId, eff);
   const dates = [...records.map((r) => r.date), ...trips.map((t) => toIsoDate(new Date(t.startAt)))].sort();
-  const [allExpenses, batches, people, fuelParts, dayNotes] = await Promise.all([
+  const [allExpenses, allItems, batches, people, fuelParts, dayNotes] = await Promise.all([
     listExpenses(orderId),
+    listCustomItems(orderId),
     listInvoiceBatches(orderId),
     listPeople(true),
     orderFuelCost(orderId, eff, workerId),
     dates.length > 0 ? getDayNotesBetween(dates[0], dates[dates.length - 1]) : Promise.resolve(new Map<string, string>()),
   ]);
   const expenses = workerId === null ? allExpenses : [];
+  const items = workerId === null ? allItems : [];
   const stats = computeOrderStats({
     priceMode: order.priceMode,
     fixedPriceKc: order.fixedPriceKc,
@@ -628,7 +661,8 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
     records,
     trips: trips.map((t) => ({ km: t.km, rateKc: t.rateKc, date: toIsoDate(new Date(t.startAt)), invoiceBatchId: t.invoiceBatchId })),
     dayNotes,
-    expenses: expenses.map((e) => ({ amountKc: e.amountKc, category: e.category, date: e.date })),
+    expenses: expenses.map((e) => ({ amountKc: e.amountKc, category: e.category, date: e.date, billKc: purchaseBillKc(e), invoiceBatchId: e.invoiceBatchId })),
+    items,
     fuelCostKc: fuelParts.reduce((sum, p) => sum + p.kc, 0),
     fuelLiters: fuelParts.reduce((sum, p) => sum + p.liters, 0),
     invoicedKc: batches.reduce((s, b) => s + b.totalKc, 0),
@@ -638,7 +672,7 @@ export async function getOrderDetail(orderId: number, workerId: number | null = 
   if (workerId === null) {
     for (const c of await pendingCarries(orderId)) stats.unbilledKc += Math.round(c.hours * c.rateKc * 100) / 100;
   }
-  return { order, stats, expenses, batches, fuelParts, firstDate: dates[0] ?? null, lastDate: dates[dates.length - 1] ?? null };
+  return { order, stats, expenses, items, batches, fuelParts, firstDate: dates[0] ?? null, lastDate: dates[dates.length - 1] ?? null };
 }
 
 // Období zakázky pro zobrazení i exporty: od nejstaršího do nejnovějšího

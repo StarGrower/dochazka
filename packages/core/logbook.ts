@@ -86,7 +86,8 @@ export async function listLogbookTrips(): Promise<LogbookTrip[]> {
   }
   const localities = await getGeocodeCache([...new Set(coordKeys)]);
 
-  const endpoint = (placeId: number | null, lat: number | null, lon: number | null) => {
+  const endpoint = (placeId: number | null, lat: number | null, lon: number | null, text: string) => {
+    if (text) return { label: text, key: `t${text.toLocaleLowerCase('cs')}`, missing: null }; // ruční jízda
     const place = placeId !== null ? places.get(placeId) : undefined;
     if (place) return { label: place.name, key: `p${place.id}`, missing: null };
     if (lat === null || lon === null) return { label: 'Neznámé místo', key: 'x', missing: null };
@@ -96,8 +97,8 @@ export async function listLogbookTrips(): Promise<LogbookTrip[]> {
   };
 
   const base = trips.map((t) => {
-    const from = endpoint(t.fromPlaceId, t.fromLatitude, t.fromLongitude);
-    const to = endpoint(t.toPlaceId, t.toLatitude, t.toLongitude);
+    const from = endpoint(t.fromPlaceId, t.fromLatitude, t.fromLongitude, t.fromText);
+    const to = endpoint(t.toPlaceId, t.toLatitude, t.toLongitude, t.toText);
     const vehicleId = t.vehicleCategoryId ?? defVehicle;
     const baseKm = tripKm(t);
     return {
