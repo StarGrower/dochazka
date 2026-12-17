@@ -59,6 +59,7 @@ export const SYNC_ENTITIES: SyncEntity[] = [
     softRefs: ['work_record_id'],
     geo: ['from_latitude', 'from_longitude', 'to_latitude', 'to_longitude'],
     skip: ['logged_at'],
+    added: { is_business: 0 },
   },
   { table: 'photos', skip: ['data'] }, // obrázek je v balíčku jako soubor
   { table: 'service_items', refs: { category_id: 'work_categories' } },

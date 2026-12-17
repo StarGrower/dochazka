@@ -11,6 +11,7 @@ import { setDatabaseDriver, type Database } from '../packages/core/database';
 import { listChanges, setDeviceKind } from '../packages/core/changeLog';
 import { dayDraft, hoursBetween, isDayChanged, saveDay } from '../packages/core/dayEdit';
 import * as db from '../packages/core/db';
+import * as tripKind from '../packages/core/tripKind';
 import * as invoices from '../packages/core/invoices';
 import { getIssuer, issuerAfterRollback, takeOverIssuing } from '../packages/core/issuer';
 import * as orders from '../packages/core/orders';
@@ -112,7 +113,7 @@ async function main() {
       const file = encryptTransfer(packToZip(await buildPackage(ALL)), 'Příliš žluťoučký kůň');
       const phone = await state();
       const month = await db.getMonthSummary(2026, 11);
-      const km = await db.getMonthTripKm(2026, 11);
+      const km = await tripKind.getMonthTripKm(2026, 11);
       const unbilled = (await orders.listOrderSummaries()).map((o) => [o.order.name, o.unbilledKc]);
       await on('pocitac');
       // ať se místní čísla v počítači liší od telefonu
@@ -127,14 +128,14 @@ async function main() {
       assert.equal(await count('work_categories'), 3); // ne 6
       assert.deepEqual(await db.getMonthSummary(2026, 11), month);
       assert.equal(month['2026-11-02'].hours + month['2026-11-03'].hours, 15.5);
-      assert.deepEqual(await db.getMonthTripKm(2026, 11), km);
+      assert.deepEqual(await tripKind.getMonthTripKm(2026, 11), km);
       assert.deepEqual((await orders.listOrderSummaries()).map((o) => [o.order.name, o.unbilledKc]), unbilled);
       assert.equal((await lastImport())?.backupPath, 'zaloha.db');
     }],
     ['odkazy vedou na správné řádky, i když jsou místní čísla jiná', async () => {
       const rec = (await db.getDayRecords('2026-11-02'))[0];
       const [visit] = await db.getVisitsForDay('2026-11-02');
-      const [t] = await db.getTripsForDay('2026-11-02');
+      const [t] = await tripKind.getTripsForDay('2026-11-02');
       assert.ok(rec.placeId! > 1000 && t.id > 1000);
       assert.deepEqual([rec.categoryName, visit.placeName, t.workRecordId], ['Bagr', 'Stavba A', rec.id]);
       assert.equal((await db.getDayRecords('2026-12-01'))[0].orderId, -1);
@@ -354,7 +355,7 @@ async function main() {
       const gone = await work(day, 2);
       const visit = (await (await sql()).runAsync("INSERT INTO visits (place_id, start_at, end_at, source) VALUES (?, ?, ?, 'clvisit')", [site, new Date(2026, 8, 8, 7).toISOString(), new Date(2026, 8, 8, 15).toISOString()])).lastInsertRowId;
       const context = { settings: await db.getSettings(), categories: await db.listCategories(true), people: await orders.listPeople(true) };
-      const open = async (d = day) => dayDraft(await db.getDayRecords(d), await db.getVisitsForDay(d), await db.getTripsForDay(d), await db.getDayNote(d));
+      const open = async (d = day) => dayDraft(await db.getDayRecords(d), await db.getVisitsForDay(d), await tripKind.getTripsForDay(d), await db.getDayNote(d));
       const before = await state();
       const d = await open();
       assert.equal(isDayChanged(d, ''), false);

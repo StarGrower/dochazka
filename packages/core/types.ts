@@ -120,6 +120,8 @@ export interface VisitWithPlace extends Visit {
 
 // --- etapa 3 - přejezdy ---
 
+export type TripPrivacy = 'auto' | 'private' | 'business';
+
 // Přejezd mezi dvěma pobyty. ODVOZENÝ z mezer mezi pobyty (lib/trips.ts
 // -> reconcileTrips), ale je to trvalý řádek - nese ruční úpravy (km,
 // soukromá jízda, vozidlo, smazání) a vazbu na položku práce.
@@ -142,7 +144,9 @@ export interface Trip {
   roadNote: string | null; // rozpad dopočtu (deník, detail přejezdu)
   pointCount: number;
   kmOverride: number | null; // ručně opravené km
-  isPrivate: boolean; // soukromá jízda - nepočítá se do pracovních km
+  isPrivate: boolean; // platný stav (ruční volba, jinak automatika) - soukromá se nepočítá do pracovních km
+  privacy: TripPrivacy; // ruční volba (migrace v16)
+  autoPrivate: boolean; // co by řekla automatika (tripKind.ts)
   vehicleCategoryId: number | null;
   workRecordId: number | null; // položka práce, do které se km přidaly
   gpsFirstPointAt: string | null;

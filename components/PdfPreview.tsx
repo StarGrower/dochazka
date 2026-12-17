@@ -32,13 +32,14 @@ interface PdfPreviewProps {
   actions?: PreviewAction[]; // pořadí zleva doprava, hlavní poslední
   options?: PreviewOption[];
   dayOrder?: { value: DayOrder; onChange: (next: DayOrder) => void }; // řazení dnů (jen když výpis dny má)
+  note?: string | null; // co ve výstupu chybí (nejde do PDF)
   busy?: boolean; // přegenerování po změně volby
   onClose: () => void;
 }
 
 const BG = '#0B0B0A';
 
-export default function PdfPreview({ html, title, actions = [], options = [], dayOrder, busy = false, onClose }: PdfPreviewProps) {
+export default function PdfPreview({ html, title, actions = [], options = [], dayOrder, note = null, busy = false, onClose }: PdfPreviewProps) {
   // Akce (sdílení, potvrzení vystavení) až po zavření náhledu - na iOS se
   // Alert / sdílecí list otevřený během zavírání modalu ztratí.
   const pending = useRef<(() => void) | null>(null);
@@ -78,8 +79,9 @@ export default function PdfPreview({ html, title, actions = [], options = [], da
           showsVerticalScrollIndicator
         />
       )}
-      {(options.length > 0 || dayOrder) && (
+      {(options.length > 0 || dayOrder || note) && (
         <View style={styles.options}>
+          {note && <Text style={styles.note}>{note}</Text>}
           {dayOrder && <DayOrderRow value={dayOrder.value} onChange={dayOrder.onChange} disabled={busy} />}
           {options.map((o) => (
             <View key={o.label} style={styles.option}>
@@ -106,5 +108,6 @@ const styles = StyleSheet.create({
   options: { paddingHorizontal: 16, paddingTop: 6, backgroundColor: colors.background, borderTopWidth: 1, borderTopColor: colors.border },
   option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   optionLabel: { color: colors.text, fontFamily: fonts.bodySemiBold, fontSize: fs(15), flex: 1, marginRight: 12 },
+  note: { color: colors.accent, fontFamily: fonts.bodySemiBold, fontSize: fs(13), paddingVertical: 6 },
   spinner: { position: 'absolute', right: 80, top: 18 },
 });

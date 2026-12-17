@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 
 import * as db from '../lib/db';
+import { getMonthTripKm } from '../lib/tripKind';
 import * as invoices from '../lib/invoices';
 import * as orders from '../lib/orders';
 import { buildPackage } from '../lib/transferData';
@@ -98,7 +99,7 @@ async function main() {
   // součty, se kterými se dá porovnat počítač
   for (const month of [9, 10, 11, 12]) {
     const hours = Object.values(await db.getMonthSummary(2026, month)).reduce((s, d) => s + d.hours, 0);
-    const km = Object.values(await db.getMonthTripKm(2026, month)).reduce((s, v) => s + v, 0);
+    const km = Object.values(await getMonthTripKm(2026, month)).reduce((s, v) => s + v, 0);
     console.log(`${month}/2026 po změnách: ${hours.toFixed(1)} h, ${km} km`);
   }
   console.log(`nevyfakturováno ${(await orders.listOrderSummaries()).reduce((s, o) => s + o.unbilledKc, 0)} Kč, faktura ${invoice.number} splatná ${invoice.dueDate}`);

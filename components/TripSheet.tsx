@@ -8,15 +8,15 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import BottomSheetModal from './BottomSheetModal';
 import NumPad from './NumPad';
 import OrderPicker, { type OrderOption } from './OrderPicker';
-import ToggleRow from './ToggleRow';
+import TripPrivacyRow from './TripPrivacyRow';
 import { formatKc, formatNumberCs } from '@/lib/format';
 import { tripKm } from '@/lib/tripPlan';
-import type { Trip, WorkCategory } from '@/lib/types';
+import type { Trip, TripPrivacy, WorkCategory } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 export interface TripEdit {
   kmOverride: number | null;
-  isPrivate: boolean;
+  privacy: TripPrivacy;
   vehicleCategoryId: number | null;
   orderId: number | null; // etapa 5: null = automaticky, -1 = bez zakázky, jinak ručně (v7)
 }
@@ -54,14 +54,14 @@ export default function TripSheet({
 }: TripSheetProps) {
   const [orderId, setOrderId] = useState<number | null>(null);
   const [km, setKm] = useState(0);
-  const [isPrivate, setIsPrivate] = useState(false);
+  const [privacy, setPrivacy] = useState<TripPrivacy>('auto');
   const [vehicleId, setVehicleId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!trip) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setKm(round1(tripKm(trip)));
-    setIsPrivate(trip.isPrivate);
+    setPrivacy(trip.privacy);
     setVehicleId(trip.vehicleCategoryId ?? defaultVehicleId);
     setOrderId(trip.orderManual ? trip.orderId : null);
   }, [trip, defaultVehicleId]);
@@ -73,7 +73,7 @@ export default function TripSheet({
   // Ruční km jen když se liší od vypočtených (jinak zůstane null = vypočtené).
   const edit: TripEdit = {
     kmOverride: Math.abs(km - computedKm) < 0.05 && trip.kmOverride === null ? null : km,
-    isPrivate,
+    privacy,
     vehicleCategoryId: vehicleId,
     orderId,
   };
@@ -119,12 +119,7 @@ export default function TripSheet({
           </TouchableOpacity>
         )}
 
-        <ToggleRow
-          label="Soukromá jízda"
-          description="Nepočítá se do pracovních km"
-          value={isPrivate}
-          onValueChange={setIsPrivate}
-        />
+        <TripPrivacyRow value={privacy} autoPrivate={trip.autoPrivate} orderId={orderId} onChange={setPrivacy} />
 
         <Text style={styles.sectionLabel}>VOZIDLO</Text>
         <View style={styles.vehicleRow}>
@@ -148,7 +143,7 @@ export default function TripSheet({
         {added ? (
           <Text style={styles.addedText}>Km tohoto přejezdu jsou už v Práci a strojích.</Text>
         ) : (
-          !isPrivate &&
+          privacy !== 'private' &&
           vehicle && (
             <>
               <TouchableOpacity style={styles.primaryButton} onPress={() => onAddToWork(trip, edit, false)}>

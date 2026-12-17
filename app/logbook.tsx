@@ -13,6 +13,7 @@ import SafeScreen from '@/components/SafeScreen';
 import { KEYBOARD_ACCESSORY_ID } from '@/components/KeyboardDoneAccessory';
 import ScreenHeader from '@/components/ScreenHeader';
 import ToggleRow from '@/components/ToggleRow';
+import TripPrivacyRow from '@/components/TripPrivacyRow';
 import { getSettings, updateSettings } from '@/lib/db';
 import { formatKc, formatNumberCs, monthLabel, toIsoDate } from '@/lib/format';
 import { resolveLocalities } from '@/lib/geocode';
@@ -37,7 +38,7 @@ import { logbookHtml, logbookXlsx } from '@/lib/logbookReport';
 import { listMachines, type MachineCard } from '@/lib/machines';
 import { A4_LANDSCAPE } from '@/lib/pdfPage';
 import { safeFileName, shareBytes, sharePdfFromHtml, XLSX_MIME } from '@/lib/shareFile';
-import type { AppSettings, Person } from '@/lib/types';
+import type { AppSettings, Person, TripPrivacy } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
 
 type PeriodMode = 'month' | 'year' | 'all';
@@ -78,7 +79,7 @@ export default function LogbookScreen() {
   const [search, setSearch] = useState('');
 
   const [editing, setEditing] = useState<LogbookTrip | null>(null);
-  const [draft, setDraft] = useState({ purpose: '', isPrivate: false, vehicleId: null as number | null, driverId: 1, vehicleChanged: false });
+  const [draft, setDraft] = useState({ purpose: '', privacy: 'auto' as TripPrivacy, vehicleId: null as number | null, driverId: 1, vehicleChanged: false });
   const [gapEditing, setGapEditing] = useState<LogbookGap | null>(null);
   const [gapDraft, setGapDraft] = useState({ driverId: null as number | null, note: '' });
   const [exportOpen, setExportOpen] = useState(false);
@@ -168,10 +169,12 @@ export default function LogbookScreen() {
     setMonth(d.getMonth() + 1);
   };
 
+  const suggestedPrivacy = (t: LogbookTrip): TripPrivacy => (t.suggestion?.isPrivate == null ? t.privacy : t.suggestion.isPrivate ? 'private' : 'business');
+
   const openTrip = (t: LogbookTrip) => {
     setDraft({
       purpose: t.purpose || t.suggestion?.purpose || '',
-      isPrivate: t.suggestion?.isPrivate ?? t.isPrivate,
+      privacy: suggestedPrivacy(t),
       vehicleId: t.suggestion?.vehicleId ?? t.vehicleId,
       driverId: t.driverId,
       vehicleChanged: false,
@@ -184,7 +187,7 @@ export default function LogbookScreen() {
     if (!s) return;
     await saveLogbookTrip(t, {
       purpose: t.purpose || s.purpose || '',
-      isPrivate: s.isPrivate ?? t.isPrivate,
+      privacy: suggestedPrivacy(t),
       vehicleId: s.vehicleId ?? t.vehicleId,
       vehicleSource: s.vehicleId !== null ? s.vehicleSource : (t.vehicleSource ?? 'default'),
       driverId: t.driverId,
@@ -211,7 +214,7 @@ export default function LogbookScreen() {
       : suggestedVehicle !== null && draft.vehicleId === suggestedVehicle
         ? (editing.suggestion?.vehicleSource ?? 'learned')
         : (editing.vehicleSource ?? 'default');
-    await saveLogbookTrip(editing, { purpose: draft.purpose.trim(), isPrivate: draft.isPrivate, vehicleId: draft.vehicleId, vehicleSource, driverId: draft.driverId });
+    await saveLogbookTrip(editing, { purpose: draft.purpose.trim(), privacy: draft.privacy, vehicleId: draft.vehicleId, vehicleSource, driverId: draft.driverId });
     setEditing(null);
     await load();
   };
@@ -541,7 +544,7 @@ export default function LogbookScreen() {
             {editing.suggestion && editing.suggestion.basedOn > 0 && (
               <Text style={styles.hint}>Návrh podle {editing.suggestion.basedOn} podobných jízd - uloží se až tlačítkem.</Text>
             )}
-            <ToggleRow label="Soukromá jízda" description="Nepočítá se do služebních km" value={draft.isPrivate} onValueChange={(v) => setDraft((d) => ({ ...d, isPrivate: v }))} />
+            <TripPrivacyRow value={draft.privacy} autoPrivate={editing.autoPrivate} orderId={null} onChange={(privacy) => setDraft((d) => ({ ...d, privacy }))} />
             <Text style={styles.label}>VOZIDLO</Text>
             <View style={styles.chips}>
               {vehicles.map((v) => chip(v.name, draft.vehicleId === v.id, () => setDraft((d) => ({ ...d, vehicleId: v.id, vehicleChanged: true })), `ev${v.id}`))}

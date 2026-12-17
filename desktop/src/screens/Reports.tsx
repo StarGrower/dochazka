@@ -1,5 +1,5 @@
 // Výkaz pro šéfa: období, místa, pracovník a volby; PDF, tisk, Excel, CSV.
-// Soukromá místa a jízdy se nikdy nevypíšou (packages/core/report.ts).
+// Soukromá místa se nikdy nevypíšou, soukromé jízdy jen na přání (packages/core/report.ts).
 
 import { useEffect, useState } from 'react';
 
@@ -9,6 +9,7 @@ import { toIsoDate } from '../../../packages/core/format';
 import { listPeople } from '../../../packages/core/orders';
 import { A4_REPORT } from '../../../packages/core/pdfPage';
 import { collectReport, reportCsv, reportHtml, reportXlsx, type ReportData, type ReportOptions } from '../../../packages/core/report';
+import { omittedText } from '../../../packages/core/tripKind';
 import type { AppSettings, DayOrder, Person, Place } from '../../../packages/core/types';
 import PdfPreview, { DayOrderPick, Saved, Toggle } from '../PdfPreview';
 import { saveAs } from '../printing';
@@ -28,7 +29,7 @@ function range(p: Period): { from: string; to: string } {
   return { from: toIsoDate(new Date(y, m, monday)), to: toIsoDate(new Date(y, m, monday + 6)) };
 }
 
-type Options = Pick<ReportOptions, 'withPrices' | 'withMap' | 'detailed' | 'withNotes'>;
+type Options = Pick<ReportOptions, 'withPrices' | 'withMap' | 'detailed' | 'withNotes' | 'hidePrivateTrips'>;
 
 export default function Reports({ onError }: { onError(e: unknown): void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -39,7 +40,7 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   const [placeIds, setPlaceIds] = useState<number[]>([]); // prázdné = všechna
   const [worker, setWorker] = useState<number | null>(null);
   // Výkaz jde ven - poznámky ke dnům jen na výslovné zapnutí.
-  const [options, setOptions] = useState<Options>({ withPrices: true, withMap: false, detailed: false, withNotes: false });
+  const [options, setOptions] = useState<Options>({ withPrices: true, withMap: false, detailed: false, withNotes: false, hidePrivateTrips: true });
   const [signing, setSigning] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,8 +84,14 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   // Volba v náhledu platí i pro obrazovku (a tedy i pro Excel).
   const redo = async (change: Partial<ReportOptions>) => {
     if (!preview) return;
-    const data = { ...preview.data, options: { ...preview.data.options, ...change } };
-    await reportHtml(data, settings).then((html) => setPreview({ data, html })).catch(onError);
+    const next = { ...preview.data.options, ...change };
+    try {
+      // Jiné jízdy = jiná data, ostatní volby mění jen vzhled.
+      const data = change.hidePrivateTrips !== undefined ? await collectReport(next) : { ...preview.data, options: next };
+      setPreview({ data, html: await reportHtml(data, settings) });
+    } catch (e) {
+      onError(e);
+    }
   };
   const change = (c: Partial<Options>) => {
     setOptions({ ...options, ...c });
@@ -98,11 +105,14 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
   const prices = <Toggle label="S cenami" hint="Sazby, příplatky a částky" value={options.withPrices} onChange={(withPrices) => change({ withPrices })} />;
   const notes = <Toggle label="Zahrnout poznámky ke dnům" hint="Výkaz jde ven, proto jsou běžně vypnuté" value={options.withNotes ?? false} onChange={(withNotes) => change({ withNotes })} />;
 
+  const noPrivate = <Toggle label="Bez soukromých jízd" hint="Vynechá jejich km i trasy" value={options.hidePrivateTrips ?? true} onChange={(hidePrivateTrips) => change({ hidePrivateTrips })} />;
+  const omitted = preview && omittedText(preview.data.omitted);
+
   return (
     <>
       <header>
         <h1 className="cd">Výkaz pro šéfa</h1>
-        <div className="muted" style={{ marginTop: 6 }}>Soukromá místa a soukromé jízdy se ve výkazu nikdy nezobrazí. Přehled jedné zakázky vytvoříš v jejím detailu.</div>
+        <div className="muted" style={{ marginTop: 6 }}>Soukromá místa se ve výkazu nikdy nezobrazí. Přehled jedné zakázky vytvoříš v jejím detailu.</div>
       </header>
       <section className="columns">
         <div className="panel stack" style={{ flex: 1, minWidth: 0, gap: 16 }}>
@@ -139,6 +149,7 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
           <Toggle label="Podrobně" hint="Pobyty s časy a přejezdy, jinak souhrn po dnech" value={options.detailed} onChange={(detailed) => change({ detailed })} />
           <Toggle label="S mapou tras" hint="Jen v PDF, podklad z OpenStreetMap" value={options.withMap} onChange={(withMap) => change({ withMap })} />
           {notes}
+          {noPrivate}
           <Toggle label="Podpis na konci" value={signing} onChange={setSigning} />
           {signing && <SignaturePad value={signature} onChange={setSignature} />}
           <DayOrderPick value={settings.reportDayOrder} onChange={changeOrder} />
@@ -156,6 +167,8 @@ export default function Reports({ onError }: { onError(e: unknown): void }) {
         <PdfPreview title="Výkaz pro šéfa" html={preview.html} page={A4_REPORT} fileName={`${name}.pdf`} onClose={() => setPreview(null)}>
           {prices}
           {notes}
+          {noPrivate}
+          {omitted && <div className="notice" role="status">{omitted}</div>}
           <DayOrderPick value={settings.reportDayOrder} onChange={(dayOrder) => { changeOrder(dayOrder); void redo({ dayOrder }); }} />
         </PdfPreview>
       )}

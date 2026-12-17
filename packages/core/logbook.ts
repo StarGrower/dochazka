@@ -3,13 +3,14 @@
 // řidiči, tachometr = pravda (korekce do tolerance, řádky "Jiný řidič /
 // nezaznamenáno", upozornění), uzavření měsíce.
 
-import { getDb, getGeocodeCache, getInternalValue, listAllTrips, listCategories, listPlaces, type TripWithState } from './db';
+import { getDb, getGeocodeCache, getInternalValue, listCategories, listPlaces, type TripWithState } from './db';
 import { geocodeKey, nearLocalityLabel } from './locality';
 import { reconcileOdometer, runningOdometer, suggestTrip, type HistoryTrip, type OdoAnchor, type TripSuggestion } from './logbookCalc';
 import { listMachines, listReadings } from './machines';
 import { effectiveOrders, listOrders, listPeople } from './orders';
+import { listAllTrips } from './tripKind';
 import { KEY_TRIP_BT_LOG, tripKm } from './tripPlan';
-import type { Person, Trip } from './types';
+import type { Person, Trip, TripPrivacy } from './types';
 
 export interface LogbookTrip extends TripWithState {
   vehicleId: number | null; // efektivní (null u jízdy = výchozí vozidlo)
@@ -67,11 +68,11 @@ async function btLog(): Promise<{ atMs: number; name: string }[]> {
 }
 
 export async function listLogbookTrips(): Promise<LogbookTrip[]> {
-  const trips = await listAllTrips();
+  const eff = await effectiveOrders();
+  const trips = await listAllTrips(eff);
   if (trips.length === 0) return [];
   const places = new Map((await listPlaces(true)).map((p) => [p.id, p]));
   const orders = new Map((await listOrders()).map((o) => [o.id, o]));
-  const eff = await effectiveOrders();
   const vehicles = await listMachines();
   const defVehicle = await defaultVehicleId();
   const closed = await closedMonths();
@@ -133,7 +134,7 @@ export async function listLogbookTrips(): Promise<LogbookTrip[]> {
     const fallbackPurpose = order ? order.name : toPlace && !toPlace.isPrivate ? toPlace.name : toPlace?.isHome ? 'Cesta domů' : null;
     const purpose = t.purpose.trim() ? null : (learned?.purpose ?? fallbackPurpose);
     const vehicle = t.vehicleSource !== null ? null : (btVehicle ?? learned?.vehicleId ?? null);
-    const isPrivate = t.userEdited ? null : (learned?.isPrivate ?? null);
+    const isPrivate = t.userEdited || t.privacy !== 'auto' ? null : (learned?.isPrivate ?? null);
     if (purpose === null && (vehicle === null || vehicle === t.vehicleId) && (isPrivate === null || isPrivate === t.isPrivate)) continue;
     t.suggestion = {
       purpose,
@@ -150,13 +151,13 @@ export async function listLogbookTrips(): Promise<LogbookTrip[]> {
 // v uzavřeném měsíci se vyznačí.
 export async function saveLogbookTrip(
   trip: LogbookTrip,
-  f: { purpose: string; isPrivate: boolean; vehicleId: number | null; vehicleSource: Trip['vehicleSource']; driverId: number }
+  f: { purpose: string; privacy: TripPrivacy; vehicleId: number | null; vehicleSource: Trip['vehicleSource']; driverId: number }
 ): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    `UPDATE trips SET purpose = ?, is_private = ?, vehicle_category_id = ?, vehicle_source = ?, driver_id = ?, user_edited = 1,
+    `UPDATE trips SET purpose = ?, is_private = ?, is_business = ?, vehicle_category_id = ?, vehicle_source = ?, driver_id = ?, user_edited = 1,
        edited_after_close = CASE WHEN ? THEN 1 ELSE edited_after_close END WHERE id = ?`,
-    [f.purpose, f.isPrivate ? 1 : 0, f.vehicleId, f.vehicleSource, f.driverId, trip.closed ? 1 : 0, trip.id]
+    [f.purpose, f.privacy === 'private' ? 1 : 0, f.privacy === 'business' ? 1 : 0, f.vehicleId, f.vehicleSource, f.driverId, trip.closed ? 1 : 0, trip.id]
   );
 }
 

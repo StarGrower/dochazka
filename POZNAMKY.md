@@ -1691,3 +1691,6 @@ pak navážu etapou 2 (uložená místa).
 - **Práce bez polohy** (`packages/core/orderWork.ts`, v15): obyčejný zápis práce s ruční zakázkou a `no_location = 1`, ne nová tabulka. Sám se tak počítá do zakázky, výkazů, faktur i kalendáře. S pobyty dne nesouvisí: žádný neodškrtne a bez své zakázky nespadne do zakázky dne. Jakmile dostane místo, je to běžný zápis.
 - **Nové sloupce v přenosu**: sloupec přidaný po v14 patří do `added` v `syncSchema.ts`. Výchozí hodnota se do záznamu nepíše, takže otisky starších záznamů zůstanou stejné. Bez toho by první přenos po aktualizaci hlásil falešné rozdíly.
 - Testy: `npm run test:upravy`.
+- **Soukromé jízdy** (`packages/core/tripKind.ts`, v16): ruční volba je u jízdy (`is_private` = soukromá, `is_business` = služební, obojí 0 = automaticky), zbytek dopočítá `effectiveOrders`. Automaticky služební je jízda se zakázkou, s km v Práci a strojích, nebo na pracovní místo (z něj), kde má řidič ten den zápis práce. Jinak je soukromá. Jízdy pro zobrazení vždy brát z `tripKind.ts`, ne `raw…` funkcemi z `db.ts`.
+- Ručně soukromá jízda do zakázky nepatří, ani když má zakázku vybranou ručně (dokud není vyfakturovaná).
+- Přejezd přes půlnoc je ve výkazu jen jednou, u dne, kdy začal.

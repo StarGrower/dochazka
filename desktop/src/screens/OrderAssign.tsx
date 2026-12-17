@@ -43,7 +43,7 @@ export default function OrderAssign({ orderId, onDone, onError }: { orderId: num
       if (o && (o.dateFrom || o.dateTo)) setPeriod('zakazka');
       setItems([
         ...records.map((r): Item => ({ key: `r${r.id}`, date: r.date, kind: 'Práce', text: `${r.categoryName} ${formatQuantity(r.quantity, r.unit)}${r.manualNone ? ' (ručně bez zakázky)' : ''}`, place: placeName(r.placeId), places: [placeName(r.placeId)], person: personName(r.workerId), value: formatKc(r.amountKc), manualNone: r.manualNone })),
-        ...trips.map((t): Item => ({ key: `t${t.id}`, date: toIsoDate(new Date(t.startAt)), kind: 'Přejezd', text: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`, place: `${placeName(t.fromPlaceId)} → ${placeName(t.toPlaceId)}`, places: [placeName(t.fromPlaceId), placeName(t.toPlaceId)], person: personName(t.driverId), value: '', manualNone: false })),
+        ...trips.map((t): Item => ({ key: `t${t.id}`, date: toIsoDate(new Date(t.startAt)), kind: 'Přejezd', text: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`, place: `${placeName(t.fromPlaceId)} → ${placeName(t.toPlaceId)}`, places: [placeName(t.fromPlaceId), placeName(t.toPlaceId)], person: personName(t.driverId) + (t.isPrivate ? ' · zatím soukromá' : ''), value: '', manualNone: false })),
         ...expenses.map((e): Item => ({ key: `e${e.id}`, date: e.date, kind: 'Výdaj', text: `${EXPENSE_LABEL[e.category]} ${e.description}`, place: `ze smazané zakázky ${e.orderName}`, places: [], person: '', value: formatKc(e.amountKc), manualNone: false })),
       ].sort((a, b) => b.date.localeCompare(a.date)));
     })().catch(onError);

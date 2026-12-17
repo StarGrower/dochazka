@@ -39,7 +39,6 @@ import {
   getDayNote,
   getDayRecords,
   getSettings,
-  getTripsForDay,
   getVisitsForDay,
   listCategories,
   listPlaces,
@@ -66,6 +65,7 @@ import {
 import { geocodeKey, nearLocalityLabel, resolveLocalities } from '@/lib/geocode';
 import { holidayName, isWeekend } from '@/lib/holidays';
 import { NO_LOCATION_LABEL } from '@/lib/orderWork';
+import { getTripsForDay } from '@/lib/tripKind';
 import { tripKm } from '@/lib/tripPlan';
 import { ME_ID, type AppSettings, type Order, type DayWorkRecordWithCategory, type Person, type Place, type RateUnit, type RoutePoint, type Trip, type VisitWithPlace, type WorkCategory } from '@/lib/types';
 import { defectWarningFor } from '@/lib/machines';
@@ -486,7 +486,7 @@ export default function DayDetailScreen() {
       .map((t) => (t.id === current.id ? { ...t, ...currentEdit } : t))
       .filter(
         (t) =>
-          !t.isPrivate && t.workRecordId === null && (t.vehicleCategoryId ?? defaultVehicleId) === vehicleId
+          (t.id === current.id ? currentEdit.privacy !== 'private' : !t.isPrivate) && t.workRecordId === null && (t.vehicleCategoryId ?? defaultVehicleId) === vehicleId
       );
 
   // Bez automatického ukládání - položka vznikne až tímhle potvrzením.
@@ -960,7 +960,7 @@ export default function DayDetailScreen() {
           tripEditTarget
             ? unaddedTripsFor(tripEditTarget.vehicleCategoryId ?? defaultVehicleId, tripEditTarget, {
                 kmOverride: tripEditTarget.kmOverride,
-                isPrivate: tripEditTarget.isPrivate,
+                privacy: tripEditTarget.privacy,
                 vehicleCategoryId: tripEditTarget.vehicleCategoryId,
                 orderId: tripEditTarget.orderManual ? tripEditTarget.orderId : null,
               }).reduce((sum, t) => sum + tripKm(t), 0)

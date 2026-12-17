@@ -11,8 +11,9 @@ import { holidayName } from '../../../packages/core/holidays';
 import { autoOrderFor } from '../../../packages/core/orders';
 import { NO_LOCATION_LABEL } from '../../../packages/core/orderWork';
 import { formatDurationHM } from '../../../packages/core/stayProposal';
+import { privacyNow } from '../../../packages/core/tripKind';
 import { tripKm } from '../../../packages/core/tripPlan';
-import { ME_ID, type RateUnit, type VisitWithPlace } from '../../../packages/core/types';
+import { ME_ID, type RateUnit, type TripPrivacy, type VisitWithPlace } from '../../../packages/core/types';
 import { defaultQuantityFor, recordAmountKc } from '../../../packages/core/workCalc';
 import ChangeList from '../ChangeList';
 import DayMap from '../DayMap';
@@ -272,13 +273,14 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
     return best;
   };
   const kmOf = (t: TripDraft) => tripKm({ ...t.original, kmOverride: t.km });
+  const privateTrip = (t: TripDraft) => privacyNow(t.privacy, t.original.autoPrivate, t.order);
   const homes = new Set(stays.filter((s) => s.visit.placeIsHome).map((s) => s.visit.placeId));
   const tripRow = (t: TripDraft | null, from: number, to: number) => {
     const o = t?.original;
     const name = o && o.toPlaceId !== null && homes.has(o.toPlaceId) ? 'Domů' : o && o.fromPlaceId !== null && homes.has(o.fromPlaceId) ? 'Z domova' : 'Přejezd';
     const ms = o ? Date.parse(o.endAt) - Date.parse(o.startAt) : to - from;
     const estimate = o?.isEstimate && t!.km === null ? '≈ ' : '';
-    const text = [name, t && `${estimate}${formatNumberCs(Math.round(kmOf(t) * 10) / 10)} km`, formatDurationHM(ms), t?.isPrivate && 'soukromá jízda'].filter(Boolean).join(' · ');
+    const text = [name, t && `${estimate}${formatNumberCs(Math.round(kmOf(t) * 10) / 10)} km`, formatDurationHM(ms), t && privateTrip(t) && 'soukromá jízda'].filter(Boolean).join(' · ');
     if (!t || !o) return <div className="trip" key={`t${from}`}><i />{text}</div>;
     const key = `t${o.id}`;
     if (t.deleted) return <div className="trip" key={key}><i /><s>{text}</s><button className="link" style={{ flex: 'none' }} onClick={() => setTrip(o.id, { deleted: false })}>Vrátit</button></div>;
@@ -292,7 +294,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
               <label className="f">Km <NumberField label="Km" value={t.km} placeholder={formatNumberCs(Math.round(tripKm({ ...o, kmOverride: null }) * 10) / 10)} onChange={(km) => setTrip(o.id, { km })} /></label>
               <label className="f">Vozidlo <Select label="Vozidlo" value={id(t.vehicleId)} options={[['', 'Výchozí'], ...categoryOptions(t.vehicleId ?? -1)]} onChange={(v) => setTrip(o.id, { vehicleId: num(v) })} /></label>
               <label className="f">Zakázka <Select label="Zakázka" value={o.invoiceBatchId ? id(o.orderId) : id(t.order)} disabled={!!o.invoiceBatchId} options={orderOptions(o.invoiceBatchId ? o.orderId : t.order, (autoOrderFor(day.orders, o.toPlaceId, date) ? o.toPlaceId : o.fromPlaceId))} onChange={(v) => setTrip(o.id, { order: num(v) })} /></label>
-              <label className="f"><input type="checkbox" checked={t.isPrivate} onChange={(e) => setTrip(o.id, { isPrivate: e.target.checked })} />Soukromá jízda</label>
+              <label className="f">Druh <Select label="Druh jízdy" value={t.privacy} options={[['auto', `Automaticky: ${privacyNow('auto', o.autoPrivate, t.order) ? 'soukromá' : 'služební'}`], ['business', 'Služební'], ['private', 'Soukromá']]} onChange={(v) => setTrip(o.id, { privacy: v as TripPrivacy })} /></label>
               {o.invoiceBatchId ? <span className="end muted small">vyfakturováno</span> : <span className="end"><button className="link red" style={{ flex: 'none' }} onClick={() => setTrip(o.id, { deleted: true })}>Smazat přejezd</button></span>}
             </div>
           )}
@@ -341,7 +343,7 @@ export default function Day({ date, profile, onDate, onBack, onError, onUnsaved 
   const holiday = holidayName(date);
   const mine = draft.records.filter((r) => !r.deleted && r.workerId === ME_ID && r.unit === 'hour').reduce((s, r) => s + (r.quantity ?? 0), 0);
   const { startMs, endMs } = localDayBounds(date);
-  const km = draft.trips.filter((t) => !t.deleted && !t.isPrivate && Date.parse(t.original.startAt) >= startMs && Date.parse(t.original.startAt) < endMs).reduce((s, t) => s + kmOf(t), 0);
+  const km = draft.trips.filter((t) => !t.deleted && !privateTrip(t) && Date.parse(t.original.startAt) >= startMs && Date.parse(t.original.startAt) < endMs).reduce((s, t) => s + kmOf(t), 0);
 
   return (
     <>

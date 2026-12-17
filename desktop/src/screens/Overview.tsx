@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 
-import { getMonthSummary, getMonthTripKm, getSettings } from '../../../packages/core/db';
+import { getMonthSummary, getSettings } from '../../../packages/core/db';
+import { getMonthTripKm } from '../../../packages/core/tripKind';
 import { formatDayLong, formatHodiny, formatKc, formatQuantity, monthLabel, todayIso, weekdayShort } from '../../../packages/core/format';
 import { holidayName } from '../../../packages/core/holidays';
 import { daysOverdue, invoicesLabel } from '../../../packages/core/invoiceFilter';

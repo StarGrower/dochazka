@@ -221,6 +221,7 @@ export interface UnassignedTrip {
   fromPlaceId: number | null;
   toPlaceId: number | null;
   driverId: number;
+  isPrivate: boolean; // zatím soukromá (nepatří k práci); zakázka z ní udělá služební
 }
 
 export async function listUnassignedTrips(): Promise<UnassignedTrip[]> {
@@ -234,7 +235,7 @@ export async function listUnassignedTrips(): Promise<UnassignedTrip[]> {
   ).filter((t) => (eff.trips.get(t.id) ?? null) === null);
   return rows.map((t) => ({
     id: t.id, startAt: t.start_at, km: tripKm({ kmOverride: t.km_override, distanceM: t.distance_m, roadDistanceM: t.road_distance_m }),
-    fromPlaceId: t.from_place_id, toPlaceId: t.to_place_id, driverId: t.driver_id,
+    fromPlaceId: t.from_place_id, toPlaceId: t.to_place_id, driverId: t.driver_id, isPrivate: eff.privateTrips.has(t.id),
   }));
 }
 
@@ -277,10 +278,15 @@ function orderFor(orders: Order[], placeId: number | null, date: string): number
 // - jinak podle místa položky a období zakázky; moje položka bez místa podle
 //   mých pobytů dne (jen když patří jediné zakázce); kolega bez místa a
 //   práce přidaná bez polohy (v15) nikam;
-// - přejezd podle místa příjezdu, jinak odjezdu; soukromý nikam.
+// - přejezd podle místa příjezdu, jinak odjezdu; ručně soukromý nikam (ani
+//   s ruční zakázkou, dokud není vyfakturovaný).
+// Který přejezd je soukromý automaticky: tripKind.ts.
 export interface EffectiveOrders {
   records: Map<number, number | null>;
   trips: Map<number, number | null>;
+  privateTrips: Set<number>; // platný stav: ruční volba, jinak automatika
+  autoPrivate: Set<number>; // co by řekla automatika
+  privateOrder: Map<number, number>; // ručně soukromá jízda -> zakázka, do které by jinak patřila
 }
 
 export async function effectiveOrders(): Promise<EffectiveOrders> {
@@ -302,8 +308,8 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
   }
 
   const records = new Map<number, number | null>();
-  const recs = await db.getAllAsync<{ id: number; date: string; place_id: number | null; worker_id: number; order_id: number | null; order_manual: number; invoice_batch_id: number | null; no_location: number }>(
-    'SELECT id, date, place_id, worker_id, order_id, order_manual, invoice_batch_id, no_location FROM day_work_records'
+  const recs = await db.getAllAsync<{ id: number; date: string; place_id: number | null; worker_id: number; order_id: number | null; order_manual: number; invoice_batch_id: number | null; no_location: number; unit: string }>(
+    'SELECT id, date, place_id, worker_id, order_id, order_manual, invoice_batch_id, no_location, unit FROM day_work_records'
   );
   for (const r of recs) {
     if (r.invoice_batch_id !== null) records.set(r.id, r.order_id !== null && r.order_id > 0 ? r.order_id : null);
@@ -318,20 +324,40 @@ export async function effectiveOrders(): Promise<EffectiveOrders> {
     }
   }
 
+  // Kde ten den kdo pracoval (soukromá místa se nepočítají). Moje práce bez
+  // místa platí pro všechna pracovní místa dne, samotné km ne.
+  const workPlaceIds = new Set((await workPlaces(true)).map((p) => p.id));
+  const workedAt = new Set<string>();
+  for (const r of recs) {
+    if (r.place_id !== null) workedAt.add(`${r.date}|${r.worker_id}|${r.place_id}`);
+    else if (r.no_location === 0 && r.worker_id === ME_ID && r.unit !== 'km') workedAt.add(`${r.date}|${r.worker_id}|*`);
+  }
+  const recordIds = new Set(recs.map((r) => r.id));
+
   const trips = new Map<number, number | null>();
-  const ts = await db.getAllAsync<{ id: number; start_at: string; from_place_id: number | null; to_place_id: number | null; order_id: number | null; order_manual: number; invoice_batch_id: number | null; is_private: number }>(
-    'SELECT id, start_at, from_place_id, to_place_id, order_id, order_manual, invoice_batch_id, is_private FROM trips WHERE is_deleted = 0'
+  const privateTrips = new Set<number>();
+  const autoPrivate = new Set<number>();
+  const privateOrder = new Map<number, number>();
+  const ts = await db.getAllAsync<{ id: number; start_at: string; from_place_id: number | null; to_place_id: number | null; order_id: number | null; order_manual: number; invoice_batch_id: number | null; is_private: number; is_business: number; work_record_id: number | null; driver_id: number | null }>(
+    'SELECT id, start_at, from_place_id, to_place_id, order_id, order_manual, invoice_batch_id, is_private, is_business, work_record_id, driver_id FROM trips WHERE is_deleted = 0'
   );
   for (const t of ts) {
-    if (t.invoice_batch_id !== null) trips.set(t.id, t.order_id !== null && t.order_id > 0 ? t.order_id : null);
-    else if (t.order_manual === 1) trips.set(t.id, stored(t.order_id));
-    else if (t.is_private === 1) trips.set(t.id, null);
-    else {
-      const date = toIsoDate(new Date(t.start_at));
-      trips.set(t.id, orderFor(withPlaces, t.to_place_id, date) ?? orderFor(withPlaces, t.from_place_id, date));
-    }
+    const date = toIsoDate(new Date(t.start_at));
+    const invoiced = t.invoice_batch_id !== null;
+    const order = invoiced
+      ? t.order_id !== null && t.order_id > 0 ? t.order_id : null
+      : t.order_manual === 1 ? stored(t.order_id) : (orderFor(withPlaces, t.to_place_id, date) ?? orderFor(withPlaces, t.from_place_id, date));
+    const who = `${date}|${t.driver_id ?? ME_ID}`;
+    const toWork = [t.to_place_id, t.from_place_id].some((p) => p !== null && workPlaceIds.has(p) && (workedAt.has(`${who}|${p}`) || workedAt.has(`${who}|*`)));
+    const auto = order === null && !toWork && !(t.work_record_id !== null && recordIds.has(t.work_record_id));
+    if (auto) autoPrivate.add(t.id);
+    if (t.is_private === 1 || (auto && t.is_business === 0)) privateTrips.add(t.id);
+    if (t.is_private === 1 && !invoiced) {
+      trips.set(t.id, null);
+      if (order !== null) privateOrder.set(t.id, order);
+    } else trips.set(t.id, order);
   }
-  return { records, trips };
+  return { records, trips, privateTrips, autoPrivate, privateOrder };
 }
 
 // --- výdaje ---
@@ -596,7 +622,7 @@ export async function listOrderSummaries(): Promise<OrderSummary[]> {
   return out;
 }
 
-export async function workPlaces() {
-  return (await listPlaces()).filter((p) => !p.isPrivate && !p.isHome);
+export async function workPlaces(includeDeleted = false) {
+  return (await listPlaces(includeDeleted)).filter((p) => !p.isPrivate && !p.isHome);
 }
 

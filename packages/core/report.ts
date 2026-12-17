@@ -1,13 +1,14 @@
 // Výkaz pro šéfa (etapa 4.4) - data za období a jejich převod na PDF
 // (HTML pro expo-print), CSV a XLSX. Šéf appku mít nemusí.
 //
-// Soukromí: soukromá místa ani soukromé jízdy se NIKDY nevypíšou; body
+// Soukromí: soukromá místa se NIKDY nevypíšou, soukromé jízdy jen s vypnutou
+// volbou "Bez soukromých jízd" (hidePrivateTrips); body
 // tras v okolí soukromých míst (domov) se z mapy ořežou, ať z ní nejde
 // poznat, kde bydlím.
 
 import { strToU8, zipSync } from 'fflate';
 
-import { getDayNote, getDayRecords, getTripsForDay, getVisitsForDay, listPlaces, listRoutePointsForTrips } from './db';
+import { getDayNote, getDayRecords, getVisitsForDay, listPlaces, listRoutePointsForTrips } from './db';
 import { compareStart, sortDays } from './dayOrder';
 import { buildDayTimeline, type TimelineStay } from './dayTimeline';
 import { formatDayLabel, formatKc, formatNumberCs, formatQuantity, toIsoDate } from './format';
@@ -15,7 +16,8 @@ import { distanceMeters } from './geo';
 import { holidayName, isWeekend } from './holidays';
 import { formatDurationHM } from './stayProposal';
 import { tripKm } from './tripPlan';
-import { listPeople } from './orders';
+import { effectiveOrders, listPeople } from './orders';
+import { getTripsForDay, type OmittedTrips } from './tripKind';
 import { ME_ID, type AppSettings, type DayOrder, type DayWorkRecordWithCategory, type Place, type VisitWithPlace } from './types';
 import { recordAmountKc } from './workCalc';
 
@@ -28,6 +30,7 @@ export interface ReportOptions {
   detailed: boolean; // pobyty s časy a přejezdy; jinak souhrn po dnech
   dayOrder?: DayOrder; // pořadí dnů (výchozí od nejstaršího)
   withNotes?: boolean; // poznámky ke dnům (výchozí vypnuto - jde ven šéfovi)
+  hidePrivateTrips?: boolean; // bez soukromých jízd (výchozí ano)
   signatureSvgPath: string | null; // podpis prstem (SVG path ve viewBoxu 0 0 300 100)
   // Doplněk etapy 5: jen jeden pracovník (null / chybí = všichni). Pobyty
   // jsou jen moje, jízdy podle řidiče.
@@ -48,6 +51,7 @@ export interface ReportTrip {
   to: string;
   km: number;
   estimate: boolean;
+  isPrivate: boolean;
   route: [number, number][]; // ořezaná o okolí soukromých míst
 }
 
@@ -67,6 +71,7 @@ export interface ReportDay {
 export interface ReportData {
   options: ReportOptions;
   days: ReportDay[];
+  omitted: OmittedTrips; // vynechané soukromé jízdy (do náhledu, ne do výkazu)
   totals: { hour: number; day: number; recordKm: number; tripKm: number; amountKc: number };
   // Rozpis po strojích/pracích: název -> { jednotka -> množství, Kč }
   byCategory: { name: string; quantities: string; amountKc: number }[];
@@ -106,9 +111,12 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
     return !p || p.isPrivate || p.isHome ? 'soukromé místo' : p.name;
   };
 
+  const eff = await effectiveOrders();
+  const hidePrivate = options.hidePrivateTrips ?? true;
+  const omitted: OmittedTrips = { count: 0, km: 0 };
   const days: ReportDay[] = [];
   for (const date of datesBetween(options.from, options.to)) {
-    const [allRecords, visits, trips, note] = await Promise.all([getDayRecords(date), getVisitsForDay(date), getTripsForDay(date), getDayNote(date)]);
+    const [allRecords, visits, trips, note] = await Promise.all([getDayRecords(date), getVisitsForDay(date), getTripsForDay(date, eff), getDayNote(date)]);
     const timeline = buildDayTimeline(visits, date, Date.now());
     const workStays =
       workerId !== null && workerId !== ME_ID
@@ -119,9 +127,16 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
       .filter((r) => workerId === null || r.workerId === workerId)
       .filter((r) => options.placeIds === null || (r.placeId !== null ? inFilter(r.placeId) : workStays.length > 0))
       .sort((a, b) => compareStart(a.timeFrom, b.timeFrom));
-    const dayTrips = trips.filter(
-      (t) => !t.isPrivate && (workerId === null || t.driverId === workerId) && (options.placeIds === null || inFilter(t.toPlaceId) || inFilter(t.fromPlaceId))
+    // Přejezd patří ke dni, kdy začal (jinak by se jízda přes půlnoc počítala dvakrát).
+    const inReport = trips.filter(
+      (t) => toIsoDate(new Date(t.startAt)) === date && (workerId === null || t.driverId === workerId) && (options.placeIds === null || inFilter(t.toPlaceId) || inFilter(t.fromPlaceId))
     );
+    const dayTrips = inReport.filter((t) => !hidePrivate || !t.isPrivate);
+    for (const t of inReport) {
+      if (!hidePrivate || !t.isPrivate) continue;
+      omitted.count++;
+      omitted.km += tripKm(t);
+    }
     if (records.length === 0 && workStays.length === 0 && dayTrips.length === 0) continue;
 
     const points = await listRoutePointsForTrips(dayTrips.map((t) => t.id));
@@ -144,6 +159,7 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
         to: hm(Date.parse(t.endAt)),
         km: tripKm(t),
         estimate: t.isEstimate && t.kmOverride === null,
+        isPrivate: t.isPrivate,
         route: trimPrivate((points.get(t.id) ?? []).map((p) => [p.latitude, p.longitude] as [number, number]), privatePlaces),
       })),
       note,
@@ -187,7 +203,7 @@ export async function collectReport(options: ReportOptions): Promise<ReportData>
     amountKc: e.amountKc,
   }));
 
-  return { options, days, totals, byCategory, workerNames, byWorker, placeNames };
+  return { options, days, omitted, totals, byCategory, workerNames, byWorker, placeNames };
 }
 
 // --- PDF (HTML pro expo-print) ---
@@ -309,7 +325,7 @@ export async function reportHtml(data: ReportData, settings: AppSettings): Promi
     if ((options.detailed && (d.stays.length > 0 || d.trips.length > 0)) || note) {
       const lines = [
         ...(options.detailed ? d.stays.map((s) => `▪ ${esc(s.placeName)} ${s.from}–${s.to} (${formatDurationHM(s.durationMs)})`) : []),
-        ...(options.detailed ? d.trips.map((t) => `↦ ${esc(t.fromName)} → ${esc(t.toName)} ${t.from}–${t.to} · ${t.estimate ? '≈ ' : ''}${formatNumberCs(Math.round(t.km * 10) / 10)} km`) : []),
+        ...(options.detailed ? d.trips.map((t) => `↦ ${esc(t.fromName)} → ${esc(t.toName)} ${t.from}–${t.to} · ${t.estimate ? '≈ ' : ''}${formatNumberCs(Math.round(t.km * 10) / 10)} km${t.isPrivate ? ' · soukromá' : ''}`) : []),
         ...(note ? [`<i>Poznámka: ${esc(note).replace(/\n/g, '<br/>')}</i>`] : []),
       ];
       parts.push(`<tr class="det"><td></td><td colspan="${options.withPrices ? 3 : 2}">${lines.join('<br/>')}</td></tr>`);
@@ -380,8 +396,9 @@ function rowsForExport(data: ReportData): string[][] {
 }
 
 function tripRows(data: ReportData): string[][] {
-  const rows = [['Datum', 'Odjezd', 'Příjezd', 'Odkud', 'Kam', 'Km', 'Odhad']];
-  for (const d of orderedDays(data)) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.estimate ? 'ano' : 'ne']);
+  const kind = data.options.hidePrivateTrips === false;
+  const rows = [['Datum', 'Odjezd', 'Příjezd', 'Odkud', 'Kam', 'Km', 'Odhad', ...(kind ? ['Druh'] : [])]];
+  for (const d of orderedDays(data)) for (const t of d.trips) rows.push([d.date, t.from, t.to, t.fromName, t.toName, formatNumberCs(Math.round(t.km * 10) / 10), t.estimate ? 'ano' : 'ne', ...(kind ? [t.isPrivate ? 'soukromá' : 'služební'] : [])]);
   return rows;
 }
 

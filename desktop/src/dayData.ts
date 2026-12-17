@@ -2,10 +2,11 @@
 // vyjít stejně jako v telefonu (app/day/[date].tsx).
 
 import { buildDayTimeline, localDayBounds, type TimelineItem } from '../../packages/core/dayTimeline';
-import { getDayNote, getDayRecords, getSettings, getTripsForDay, getVisitsForDay, listCategories, listPlaces, listRoutePointsForTrips, type TripWithState } from '../../packages/core/db';
+import { getDayNote, getDayRecords, getSettings, getVisitsForDay, listCategories, listPlaces, listRoutePointsForTrips, type TripWithState } from '../../packages/core/db';
 import { effectiveOrders, listOrders, listPeople } from '../../packages/core/orders';
 import { listChanges, type ChangeEntry } from '../../packages/core/changeLog';
 import type { DayContext } from '../../packages/core/dayEdit';
+import { getTripsForDay } from '../../packages/core/tripKind';
 import { tripKm } from '../../packages/core/tripPlan';
 import { ME_ID, type DayWorkRecordWithCategory, type Order, type Person, type Place, type RoutePoint, type VisitWithPlace } from '../../packages/core/types';
 

@@ -45,6 +45,7 @@ import type {
   RateUnit,
   RoutePoint,
   Trip,
+  TripPrivacy,
   VisitSource,
   VisitWithPlace,
   WorkCategory,
@@ -224,7 +225,7 @@ async function migrateAddCategoryKind(db: Database): Promise<void> {
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -237,6 +238,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 12) return 'dochazka-zaloha-pred-prenosem.db';
   if (fromVersion === 13) return 'dochazka-zaloha-pred-zaznamem-zmen.db';
   if (fromVersion === 14) return 'dochazka-zaloha-pred-upravami-1-5.db';
+  if (fromVersion === 15) return 'dochazka-zaloha-pred-soukromymi-jizdami.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -323,6 +325,16 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
     // "podle pobytů dne" (0).
     await addColumnIfMissing(db, 'day_work_records', 'no_location', 'INTEGER NOT NULL DEFAULT 0');
     await db.execAsync('PRAGMA user_version = 15');
+  }
+  if (version < 16) {
+    // Ruční "služební" jízda; dosavadní is_private = 1 je ruční "soukromá",
+    // zbytek se dopočítává (tripKind.ts). Jízda s účelem už v knize jízd
+    // jako služební potvrzená je.
+    await addColumnIfMissing(db, 'trips', 'is_business', 'INTEGER NOT NULL DEFAULT 0');
+    await db.execAsync("UPDATE trips SET is_business = 1 WHERE is_private = 0 AND TRIM(COALESCE(purpose, '')) <> ''");
+    for (const t of ['log_ins_trips', 'log_uuid_trips', 'log_upd_trips', 'log_del_trips']) await db.execAsync(`DROP TRIGGER IF EXISTS ${t}`);
+    await db.execAsync(changeLogTriggersSql());
+    await db.execAsync('PRAGMA user_version = 16');
   }
 }
 
@@ -2058,6 +2070,7 @@ interface TripRow {
   road_note: string | null;
   km_override: number | null;
   is_private: number;
+  is_business: number;
   vehicle_category_id: number | null;
   work_record_id: number | null;
   gps_first_point_at: string | null;
@@ -2100,7 +2113,10 @@ function mapTrip(row: TripRow): TripWithState {
     roadStatus: row.road_status,
     roadNote: row.road_note,
     kmOverride: row.km_override,
+    // Platný stav dopočítá až tripKind.ts, tady je jen ruční volba.
     isPrivate: row.is_private === 1,
+    privacy: row.is_private === 1 ? 'private' : row.is_business === 1 ? 'business' : 'auto',
+    autoPrivate: false,
     vehicleCategoryId: row.vehicle_category_id,
     workRecordId: row.work_record_id,
     gpsFirstPointAt: row.gps_first_point_at,
@@ -2238,8 +2254,9 @@ export async function markTripLogged(id: number, gpsNote: string | null): Promis
   await db.runAsync('UPDATE trips SET logged_at = ?, gps_note = ? WHERE id = ?', [new Date().toISOString(), gpsNote, id]);
 }
 
-// Přejezdy zasahující do LOKÁLNÍHO dne (i smazané ne).
-export async function getTripsForDay(date: string): Promise<TripWithState[]> {
+// Přejezdy zasahující do LOKÁLNÍHO dne (i smazané ne). Pro zobrazení ber
+// getTripsForDay z tripKind.ts - doplní, které jsou soukromé.
+export async function rawTripsForDay(date: string): Promise<TripWithState[]> {
   const db = await getDb();
   const { startMs, endMs } = localDayBounds(date);
   const rows = await db.getAllAsync<TripRow>(
@@ -2263,33 +2280,26 @@ export async function getTripsForDay(date: string): Promise<TripWithState[]> {
   return trips;
 }
 
-// Pracovní km podle LOKÁLNÍHO dne začátku přejezdu (kalendář).
-export async function getMonthTripKm(year: number, month: number): Promise<Record<string, number>> {
+// Km přejezdů měsíce (služební vybere getMonthTripKm v tripKind.ts).
+export async function rawMonthTripKm(year: number, month: number): Promise<{ id: number; startAt: string; km: number }[]> {
   const db = await getDb();
   const from = new Date(year, month - 1, 1).toISOString();
   const to = new Date(year, month, 1).toISOString();
-  const rows = await db.getAllAsync<{ start_at: string; km: number }>(
-    `SELECT start_at, COALESCE(km_override, COALESCE(road_distance_m, distance_m) / 1000.0) as km FROM trips
-     WHERE is_deleted = 0 AND is_private = 0 AND start_at >= ? AND start_at < ?`,
+  return db.getAllAsync(
+    `SELECT id, start_at as startAt, COALESCE(km_override, COALESCE(road_distance_m, distance_m) / 1000.0) as km FROM trips
+     WHERE is_deleted = 0 AND start_at >= ? AND start_at < ?`,
     [from, to]
   );
-  const result: Record<string, number> = {};
-  for (const r of rows) {
-    const d = new Date(r.start_at);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    result[key] = (result[key] ?? 0) + r.km;
-  }
-  return result;
 }
 
 export async function updateTripUserFields(
   id: number,
-  fields: { kmOverride: number | null; isPrivate: boolean; vehicleCategoryId: number | null }
+  fields: { kmOverride: number | null; privacy: TripPrivacy; vehicleCategoryId: number | null }
 ): Promise<void> {
   const db = await getDb();
   await db.runAsync(
-    'UPDATE trips SET km_override = ?, is_private = ?, vehicle_category_id = ?, user_edited = 1 WHERE id = ?',
-    [fields.kmOverride, fields.isPrivate ? 1 : 0, fields.vehicleCategoryId, id]
+    'UPDATE trips SET km_override = ?, is_private = ?, is_business = ?, vehicle_category_id = ?, user_edited = 1 WHERE id = ?',
+    [fields.kmOverride, fields.privacy === 'private' ? 1 : 0, fields.privacy === 'business' ? 1 : 0, fields.vehicleCategoryId, id]
   );
   // Etapa 7: úprava jízdy v uzavřeném měsíci knihy jízd se vyznačí
   // (jízda bez vozidla patří výchozímu - stačí uzavřený měsíc kteréhokoli).
@@ -2301,8 +2311,8 @@ export async function updateTripUserFields(
   );
 }
 
-// Kniha jízd (etapa 7): všechny nesmazané jízdy, nejstarší první.
-export async function listAllTrips(): Promise<TripWithState[]> {
+// Všechny nesmazané jízdy, nejstarší první (se stavem: listAllTrips v tripKind.ts).
+export async function rawAllTrips(): Promise<TripWithState[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<TripRow>('SELECT * FROM trips WHERE is_deleted = 0 ORDER BY start_at');
   return rows.map(mapTrip);

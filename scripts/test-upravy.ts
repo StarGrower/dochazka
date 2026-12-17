@@ -14,6 +14,7 @@ import * as orders from '../packages/core/orders';
 import { collectReport } from '../packages/core/report';
 import { buildPackage, collectRecords, type ExportOptions } from '../packages/core/transferData';
 import { packToZip, unpackZip, type TransferPackage } from '../packages/core/transferFormat';
+import { getMonthTripKm, getTripsForDay, omittedText } from '../packages/core/tripKind';
 import { adoptPerson, applyImport, isPristine } from '../packages/core/transferImport';
 import { planImport } from '../packages/core/transferMerge';
 
@@ -62,7 +63,6 @@ async function main() {
   await (await raw()).runAsync("INSERT INTO visits (place_id, start_at, end_at, source) VALUES (?, ?, ?, 'clvisit')", [siteA, at(3, 7), at(3, 15)]);
   const draft = (o: Partial<OrderWorkDraft>): OrderWorkDraft => ({ date: '2026-11-03', categoryId: bagr.id, workerId: 1, timeFrom: '', timeTo: '', hours: null, note: '', ...o });
   const report = (from: string, to: string, o: object = {}) => collectReport({ from, to, placeIds: null, withPrices: true, withMap: false, detailed: true, signatureSvgPath: null, ...o });
-  void home;
 
   const tests: [string, () => Promise<void>][] = [
     ['práce bez polohy: hodiny i časy, kontrola vstupu', async () => {
@@ -138,6 +138,58 @@ async function main() {
       await db.updateDayRecord(mine.id, { quantity: 2, unit: 'hour', rateKc: 300, placeId: siteA });
       await load(await send('telefon', 'pocitac'));
       assert.equal((await listOrderWork(order.id)).length, 0);
+    }],
+    ['soukromé jízdy: automatika, ruční volba má přednost, kalendář, výkaz a zakázka', async () => {
+      await on('telefon');
+      const shop = await place('Obchod', 5);
+      const siteC = await place('Stavba C', 6); // pracovní místo bez zakázky
+      const trip = async (d: number, h: number, from: number, to: number, km: number) =>
+        (await (await raw()).runAsync('INSERT INTO trips (start_at, end_at, from_place_id, to_place_id, distance_m) VALUES (?, ?, ?, ?, ?)', [at(d, h), at(d, h, 30), from, to, km * 1000])).lastInsertRowId;
+      const toOrder = await trip(10, 6, home, siteA, 10);
+      const toShop = await trip(10, 18, home, shop, 40);
+      const toWork = await trip(10, 7, home, siteC, 5);
+      const kinds = async () => Object.fromEntries((await getTripsForDay('2026-11-10')).map((t) => [t.id, t.isPrivate]));
+      assert.deepEqual(await kinds(), { [toOrder]: false, [toShop]: true, [toWork]: true });
+      await db.addDayRecord({ date: '2026-11-10', categoryId: bagr.id, quantity: 3, unit: 'hour', rateKc: 400, surchargePct: 0, source: 'manual', placeId: siteC });
+      assert.deepEqual(await kinds(), { [toOrder]: false, [toShop]: true, [toWork]: false });
+      assert.equal((await getMonthTripKm(2026, 11))['2026-11-10'], 15);
+
+      let r = await report('2026-11-10', '2026-11-10');
+      assert.deepEqual([r.totals.tripKm, r.omitted, r.days[0].trips.length], [15, { count: 1, km: 40 }, 2]);
+      assert.equal(omittedText({ count: 3, km: 84.2 }), 'Vynecháno: 3 soukromé jízdy, 84 km');
+      assert.equal(omittedText(r.omitted), 'Vynecháno: 1 soukromá jízda, 40 km');
+      r = await report('2026-11-10', '2026-11-10', { hidePrivateTrips: false });
+      assert.deepEqual([r.totals.tripKm, r.omitted.count, r.days[0].trips.find((t) => t.isPrivate)!.km], [55, 0, 40]);
+
+      const set = (id: number, privacy: 'auto' | 'private' | 'business') => db.updateTripUserFields(id, { kmOverride: null, privacy, vehicleCategoryId: null });
+      const unbilled = async () => (await orders.getOrderDetail(orderA))!.stats.km;
+      const before = await unbilled();
+      await set(toShop, 'business');
+      await set(toOrder, 'private');
+      assert.deepEqual(await kinds(), { [toOrder]: true, [toShop]: false, [toWork]: false });
+      assert.equal(await unbilled(), before - 10); // soukromá se neúčtuje
+      assert.equal((await orders.effectiveOrders()).privateOrder.get(toOrder), orderA);
+      assert.equal((await getMonthTripKm(2026, 11))['2026-11-10'], 45);
+      await set(toOrder, 'auto');
+      await set(toShop, 'auto');
+      assert.deepEqual(await kinds(), { [toOrder]: false, [toShop]: true, [toWork]: false });
+
+      // přiřazení k zakázce udělá z jízdy služební
+      assert.equal((await orders.listUnassignedTrips()).find((t) => t.id === toShop)!.isPrivate, true);
+      await orders.assignToOrder(orderB, { recordIds: [], tripIds: [toShop], expenseIds: [] });
+      assert.equal((await kinds())[toShop], false);
+    }],
+    ['ruční volba jízdy projde přenosem a je v záznamu změn', async () => {
+      const [t] = await getTripsForDay('2026-11-10');
+      await db.updateTripUserFields(t.id, { kmOverride: null, privacy: 'business', vehicleCategoryId: null });
+      assert.ok((await (await raw()).getAllAsync<{ changes_json: string }>("SELECT changes_json FROM change_log WHERE table_name = 'trips' ORDER BY id DESC LIMIT 1"))[0].changes_json.includes('"is_business":[0,1]'));
+      const p = await send('telefon', 'pocitac');
+      assert.equal(p.records.trips.filter((r) => 'is_business' in r.data).length, 1);
+      await load(p);
+      assert.equal((await getTripsForDay('2026-11-10'))[0].privacy, 'business');
+      await db.updateTripUserFields((await getTripsForDay('2026-11-10'))[0].id, { kmOverride: null, privacy: 'auto', vehicleCategoryId: null });
+      await load(await send('pocitac', 'telefon'));
+      assert.equal((await getTripsForDay('2026-11-10'))[0].privacy, 'auto');
     }],
   ];
 

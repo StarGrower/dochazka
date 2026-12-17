@@ -35,7 +35,7 @@ export const LOGGED: Record<string, Logged> = {
   day_notes: { cols: ['note'], day: '$.date' },
   visits: { cols: ['start_at', 'end_at', 'place_id', 'is_deleted'], title: nameOf('places', '$.place_id'), day: localDay('start_at'), when: "($.source = 'manual' OR $.deleted_by IS 'user')" },
   trips: {
-    cols: ['km_override', 'is_private', 'vehicle_category_id', 'order_id', 'purpose', 'driver_id', 'is_deleted'],
+    cols: ['km_override', 'is_private', 'is_business', 'vehicle_category_id', 'order_id', 'purpose', 'driver_id', 'is_deleted'],
     title: `COALESCE(${nameOf('places', '$.from_place_id')}, '?') || ' → ' || COALESCE(${nameOf('places', '$.to_place_id')}, '?')`,
     day: localDay('start_at'),
     when: "($.user_edited = 1 OR $.order_manual = 1 OR $.deleted_by IS 'user')",

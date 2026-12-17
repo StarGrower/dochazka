@@ -48,7 +48,7 @@ export const KIND: Record<string, string> = {
 export const FIELD: Record<string, string> = {
   name: 'Název', date: 'Datum', quantity: 'Množství', unit: 'Jednotka', rate_kc: 'Sazba', surcharge_pct: 'Příplatek %', note: 'Poznámka', time_from: 'Od', time_to: 'Do',
   category_id: 'Práce', place_id: 'Místo', order_id: 'Zakázka', worker_id: 'Pracovník', start_at: 'Začátek', end_at: 'Konec', from_place_id: 'Odkud', to_place_id: 'Kam',
-  km_override: 'Km ručně', distance_m: 'Vzdálenost (GPS)', road_distance_m: 'Vzdálenost (silnice)', is_private: 'Soukromé', is_deleted: 'Smazáno', vehicle_category_id: 'Vozidlo', driver_id: 'Řidič',
+  km_override: 'Km ručně', distance_m: 'Vzdálenost (GPS)', road_distance_m: 'Vzdálenost (silnice)', is_private: 'Soukromé', is_business: 'Služební (ručně)', is_deleted: 'Smazáno', vehicle_category_id: 'Vozidlo', driver_id: 'Řidič',
   purpose: 'Účel', client_id: 'Odběratel', status: 'Stav', fixed_price_kc: 'Pevná cena', budget_kc: 'Rozpočet', date_from: 'Od', date_to: 'Do', amount_kc: 'Částka',
   description: 'Popis', number: 'Číslo', issue_date: 'Vystaveno', due_date: 'Splatnost', total_kc: 'Celkem', paid_at: 'Zaplaceno', items: 'Položky', versions: 'Verze',
   reminders: 'Upomínky', places: 'Místa', ico: 'IČO', dic: 'DIČ', address: 'Adresa', liters: 'Litry', value: 'Hodnota', radius_m: 'Okruh', rate_hour_kc: 'Sazba za hodinu',

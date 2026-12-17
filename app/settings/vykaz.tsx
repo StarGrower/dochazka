@@ -1,7 +1,7 @@
 // Nastavení -> Výkaz pro šéfa (etapa 4.4): období, místa, volby (ceny,
 // mapa tras, podrobně), podpis prstem; PDF / Excel (XLSX) / CSV přes
 // systémové Sdílet (e-mail, WhatsApp, Soubory, AirDrop). Soukromá místa
-// a jízdy se nikdy nevypíšou (lib/report.ts).
+// se nikdy nevypíšou, soukromé jízdy jen na přání (lib/report.ts).
 
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -20,6 +20,7 @@ import { getSettings, listPlaces, updateSettings } from '@/lib/db';
 import { toIsoDate } from '@/lib/format';
 import { collectReport, reportCsv, reportHtml, reportXlsx, type ReportData, type ReportOptions } from '@/lib/report';
 import { sharePdfFromHtml } from '@/lib/shareFile';
+import { omittedText } from '@/lib/tripKind';
 import { listPeople } from '@/lib/orders';
 import type { AppSettings, DayOrder, Person, Place } from '@/lib/types';
 import { colors, fonts, fs, MIN_TOUCH, radii } from '@/theme';
@@ -73,6 +74,7 @@ export default function VykazScreen() {
   const [detailed, setDetailed] = useState(false);
   // Výkaz jde ven (šéfovi) - poznámky ke dnům jen na výslovné zapnutí.
   const [withNotes, setWithNotes] = useState(false);
+  const [hidePrivateTrips, setHidePrivateTrips] = useState(true);
   const [signing, setSigning] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,6 +126,7 @@ export default function VykazScreen() {
         withMap: withMap && format === 'pdf',
         detailed,
         withNotes,
+        hidePrivateTrips,
         dayOrder: settings.reportDayOrder,
         signatureSvgPath: signing ? signature : null,
       };
@@ -162,11 +165,14 @@ export default function VykazScreen() {
   const changePreview = async (change: Partial<ReportOptions>) => {
     if (change.withPrices !== undefined) setWithPrices(change.withPrices);
     if (change.withNotes !== undefined) setWithNotes(change.withNotes);
+    if (change.hidePrivateTrips !== undefined) setHidePrivateTrips(change.hidePrivateTrips);
     if (change.dayOrder !== undefined) changeDayOrder(change.dayOrder);
     if (!preview || !settings) return;
     setPreviewBusy(true);
     try {
-      const data = { ...preview.data, options: { ...preview.data.options, ...change } };
+      const options = { ...preview.data.options, ...change };
+      // Jiné jízdy = jiná data, ostatní volby mění jen vzhled.
+      const data = change.hidePrivateTrips !== undefined ? await collectReport(options) : { ...preview.data, options };
       setPreview({ data, html: await reportHtml(data, settings) });
     } finally {
       setPreviewBusy(false);
@@ -244,10 +250,11 @@ export default function VykazScreen() {
         <ToggleRow label="S mapou tras" description="Jen PDF; jinak jen souhrn km" value={withMap} onValueChange={setWithMap} />
         <ToggleRow label="Podrobně" description="Pobyty s časy a přejezdy; jinak souhrn po dnech" value={detailed} onValueChange={setDetailed} />
         <ToggleRow label="Zahrnout poznámky ke dnům" description="Výchozí vypnuto - výkaz jde ven" value={withNotes} onValueChange={setWithNotes} />
+        <ToggleRow label="Bez soukromých jízd" description="Vynechá jejich km i trasy" value={hidePrivateTrips} onValueChange={setHidePrivateTrips} />
         {settings && <DayOrderRow value={settings.reportDayOrder} onChange={changeDayOrder} />}
         <ToggleRow label="Podpis na konci" description="Podepíšeš se prstem" value={signing} onValueChange={setSigning} />
         {signing && <SignaturePad onChange={setSignature} />}
-        <Text style={styles.hint}>Soukromá místa a soukromé jízdy se ve výkazu nikdy nezobrazí.</Text>
+        <Text style={styles.hint}>Soukromá místa se ve výkazu nikdy nezobrazí. Soukromá je jízda, která nepatří k práci ani zakázce, nebo ji tak označíš.</Text>
 
         {busy ? (
           <ActivityIndicator color={colors.accent} style={styles.busy} />
@@ -272,12 +279,14 @@ export default function VykazScreen() {
         html={preview?.html ?? null}
         title="VÝKAZ PRO ŠÉFA"
         busy={previewBusy}
+        note={preview ? omittedText(preview.data.omitted) : null}
         dayOrder={preview ? { value: preview.data.options.dayOrder ?? 'asc', onChange: (v) => changePreview({ dayOrder: v }) } : undefined}
         options={
           preview
             ? [
                 { label: 'S cenami', value: preview.data.options.withPrices, onChange: (v) => changePreview({ withPrices: v }) },
                 { label: 'Zahrnout poznámky ke dnům', value: !!preview.data.options.withNotes, onChange: (v) => changePreview({ withNotes: v }) },
+                { label: 'Bez soukromých jízd', value: preview.data.options.hidePrivateTrips !== false, onChange: (v) => changePreview({ hidePrivateTrips: v }) },
               ]
             : []
         }

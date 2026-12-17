@@ -6,7 +6,7 @@ import { addDayRecord, deleteDayRecord, deleteTrip, deleteVisit, getDb, setDayNo
 import { defectWarningFor } from './machines';
 import { setRecordOrder, setTripOrder } from './orders';
 import { proposeStayRecord } from './stayProposal';
-import type { AppSettings, DayWorkRecord, Person, RateUnit, VisitWithPlace, WorkCategory } from './types';
+import type { AppSettings, DayWorkRecord, Person, RateUnit, TripPrivacy, VisitWithPlace, WorkCategory } from './types';
 import { applyRounding, priceForRecord } from './workCalc';
 
 export interface RecordDraft {
@@ -34,7 +34,7 @@ export interface VisitDraft {
 export interface TripDraft {
   original: TripWithState;
   km: number | null; // null = podle měření
-  isPrivate: boolean;
+  privacy: TripPrivacy;
   vehicleId: number | null;
   order: number | null;
   deleted: boolean;
@@ -70,7 +70,7 @@ export function dayDraft(records: DayWorkRecord[], visits: VisitWithPlace[], tri
   return {
     records: records.map(recordDraft),
     visits: visits.map((v) => ({ original: v, from: v.startUncertain ? '' : clockOf(v.startAt), to: clockOf(v.endAt), deleted: false })),
-    trips: trips.map((t) => ({ original: t, km: t.kmOverride, isPrivate: t.isPrivate, vehicleId: t.vehicleCategoryId, order: t.orderManual ? t.orderId : null, deleted: false })),
+    trips: trips.map((t) => ({ original: t, km: t.kmOverride, privacy: t.privacy, vehicleId: t.vehicleCategoryId, order: t.orderManual ? t.orderId : null, deleted: false })),
     note,
   };
 }
@@ -116,7 +116,7 @@ const recordChanged = (r: RecordDraft): boolean => {
 };
 const tripChanged = (t: TripDraft) => {
   const o = t.original;
-  return { fields: t.km !== o.kmOverride || t.isPrivate !== o.isPrivate || t.vehicleId !== o.vehicleCategoryId, order: t.order !== (o.orderManual ? o.orderId : null) };
+  return { fields: t.km !== o.kmOverride || t.privacy !== o.privacy || t.vehicleId !== o.vehicleCategoryId, order: t.order !== (o.orderManual ? o.orderId : null) };
 };
 
 export function isDayChanged(d: DayDraft, originalNote: string): boolean {
@@ -196,7 +196,7 @@ export async function saveDay(date: string, draft: DayDraft, originalNote: strin
         continue;
       }
       const changed = tripChanged(t);
-      if (changed.fields) await updateTripUserFields(t.original.id, { kmOverride: t.km, isPrivate: t.isPrivate, vehicleCategoryId: t.vehicleId });
+      if (changed.fields) await updateTripUserFields(t.original.id, { kmOverride: t.km, privacy: t.privacy, vehicleCategoryId: t.vehicleId });
       if (changed.order) await setTripOrder(t.original.id, t.order);
     }
     if (note !== originalNote) await setDayNote(date, note);

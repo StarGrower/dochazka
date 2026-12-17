@@ -218,7 +218,7 @@ export default function AssignWorkScreen() {
         ? fTrips.map((t) => ({
             key: `t${t.id}`,
             title: `${cz(toIsoDate(new Date(t.startAt)))} · ${placeName(t.fromPlaceId)} → ${placeName(t.toPlaceId)}`,
-            sub: personName(t.driverId),
+            sub: [personName(t.driverId), t.isPrivate ? 'zatím soukromá' : null].filter(Boolean).join(' · '),
             right: `${formatNumberCs(Math.round(t.km * 10) / 10)} km`,
           }))
         : fExpenses.map((e) => ({
