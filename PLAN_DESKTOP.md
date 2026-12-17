@@ -275,6 +275,7 @@ Schváleno 16. 12. 2026. Pořadí je A → H, po každé etapě se čeká na vyz
 ### Pravidla pro všechny etapy
 
 - Žádný server, nic placeného, data jen lokálně.
+- **PC nikdy nesleduje polohu** (viz Úpravy 1–5, bod 1).
 - Migrace databáze jen přidávají a vždy jim předchází záloha.
 - Do repa nikdy žádná data, balíčky ani zálohy. Testy jen s vymyšlenými údaji.
 - **Zákonné sazby, limity a termíny nikdy natvrdo.** Vždy jsou nastavitelné
@@ -381,6 +382,56 @@ zařízení nevydají stejné číslo faktury a každá změna je v záznamu doh
 
 **K ověření předem:** PDF přes WebView2, Windows Hello v appce mimo Microsoft
 Store. Zámek chrání před zvědavým kolegou, databázi nešifruje (kapitola 7).
+
+### Úpravy 1–5 (17. 12. 2026)
+
+Po dokončení etapy C, před etapou D. Po každém bodu commit a push. Migrace jen
+přidávají, se zálohou a synchronizačními poli (UUID, `updated_at`, tombstone,
+základ). Výpočty jsou v `packages/core`, ať mobil i PC počítají stejně. Pořadí:
+1, 2, 4, 3, 5 (sdílení zakázek používá přepínač soukromých jízd).
+
+**1 · PC nikdy nesleduje polohu** (jen PC)
+- Žádné sledování ani přístup k poloze. Polohy a trasy PC jen přijímá z telefonu,
+  vše ostatní se zadává ručně.
+- Hlídá to `scripts/check-desktop-location.js` (spouští ho sestavení PC appky)
+  a hlavička `Permissions-Policy: geolocation=()` v `tauri.conf.json`.
+
+**2 · Práce v zakázce bez polohy** (mobil + PC)
+- Detail zakázky → „+ Přidat práci“: datum, čas od–do nebo jen hodiny, práce /
+  stroj, kdo, poznámka. Bez místa a trasy.
+- Všude se počítá jako běžná práce: zakázka, Nevyfakturováno, výkazy, faktury
+  a výpis prací, kalendář. V detailu dne označení „ruční záznam bez polohy“.
+- Jde upravit a smazat stejně jako ostatní práce.
+
+**3 · Sdílení zakázek** (mobil + PC)
+- Výkazy: „Období“ / „Zakázky“. Výběr jedné nebo více (zaškrtávání, Vybrat vše,
+  filtr podle odběratele a stavu).
+- Po zakázkách: hlavička (název, odběratel, období od první do poslední práce,
+  hodiny, km, částka) a její dny, na konci souhrn všech.
+- Stejné volby jako období: ceny, řazení, poznámky, výpis po dnech, km, bez
+  soukromých jízd, náhled.
+- Jeden PDF (každá zakázka od nové stránky) nebo soubor pro každou zakázku (PC
+  i ZIP / složka). Excel: list na zakázku + Souhrn. Jde spustit i z detailu zakázky.
+
+**4 · Soukromé jízdy** (mobil + PC)
+- Cesta nepřiřazená k práci ani zakázce = soukromá. Ručně jde přepnout
+  Soukromá / Služební, ruční volba má přednost.
+- Výkazy: „Bez soukromých jízd“, výchozí zapnuto. Vynechá km i trasy, náhled
+  ukáže „Vynecháno: 3 soukromé jízdy, 84 km“.
+- Stejný příznak používá kniha jízd (etapa G).
+
+**5 · Příležitostné příjmy** (mobil + PC)
+- Zapnutí v Nastavení (vypnuto = skryté, data zůstanou), zámek zvlášť, ptá se
+  při každém otevření (mobil Face ID / kód, PC Windows Hello / heslo).
+- Datum, pro koho, popis, částka, hotově / na účet, poznámka; volitelně PDF
+  příjmového dokladu (bez QR a čísla faktury).
+- Oddělené od živnosti: výkazy, faktury, číselná řada, zakázky, přehledy ani
+  exporty pro jiné osoby o nich nevědí.
+- Roční součet proti hranici (nastavitelná, výchozí 30 000 Kč, „ověř aktuální
+  výši“), upozornění při 80 % a při překročení.
+- `.dprenos`: jen mezi zařízeními téže osoby a jen s volbou „Včetně
+  příležitostných příjmů“ (výchozí vypnuto). Import do databáze jiné osoby se odmítne.
+- Roční přehled příjmů (etapa H): samostatný řádek.
 
 ### D · Více lidí
 
