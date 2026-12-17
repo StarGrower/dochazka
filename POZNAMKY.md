@@ -1697,3 +1697,8 @@ pak navážu etapou 2 (uložená místa).
 - **Výkaz podle zakázek** (`packages/core/ordersReport.ts`): dny skládá stejná `collectDays` jako výkaz za období, jen s jiným výběrem (`DayPick` v `report.ts`). Částka dne obsahuje i účtované km, takže sedí s detailem zakázky; u pevné ceny je částka zakázky pevná a rozpis jen podle ceníku. Náklady ani výsledek v něm nejsou.
 - Soukromá jízda, kterou zakázka vyfakturovala dřív, než byla označená, v ní zůstává (částka by jinak neseděla s fakturou).
 - Názvy listů v Excelu: `sheetNames` (nejvýš 31 znaků, bez nepovolených znaků, bez opakování).
+- **Příležitostné příjmy** (`packages/core/sideIncome.ts`, databáze v17, tabulka `side_incomes`): nic jiného na tabulku neodkazuje a do záznamu změn se nepíše (byl by to druhý, nezamčený pohled na ně).
+- V přenosu jsou jen s `ExportOptions.sideIncomes` a jen se všemi daty. Jinak o nich balíček mlčí úplně: záznamy, stopy po smazaných, potvrzení, počty i hranice (`isSideIncome` v `syncSchema.ts`). Nová část balíčku = nezapomenout na stejný filtr.
+- Protože většina balíčků příjmy nemá, vede se pro ně vlastní pořadí (`syncPeers.ts`, kanál `prijmy`). Obecné „načetli můj balíček“ by tu lhalo.
+- Zapnutí sekce a zámek jsou nastavení zařízení, přenáší se jen hranice. Zámek: telefon `authenticateOwner` (Face ID, jinak kód telefonu), počítač vlastní heslo a záchranný kód (`LockPanel.tsx`, stejný jako zámek appky, klíč `zamek-prijmy|osoba`). Databázi nešifruje.
+- Výchozí hranice 30 000 Kč je jen předvyplněná hodnota, u pole je „ověř aktuální výši“.

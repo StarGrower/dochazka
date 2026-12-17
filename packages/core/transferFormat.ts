@@ -153,6 +153,8 @@ export interface TransferManifest {
   issuer?: TransferIssuer; // chybí v balíčcích před etapou C
   // Co odesílatel naposledy načetl: pořadí balíčku vůbec a balíčku se všemi daty.
   seen?: { deviceId: string; branchId: string; any: number; full: number }[];
+  // Jen v balíčku s příležitostnými příjmy; mají vlastní pořadí (syncPeers.ts).
+  sideIncomes?: { seen: { deviceId: string; branchId: string; any: number; full: number }[] };
   person: { uuid: string; name: string };
   createdAt: string;
   scope: TransferScope;
@@ -271,7 +273,7 @@ export function unpackZip(zip: Uint8Array, knownSchema: number): TransferPackage
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
 // "46 dní, 3 zakázky, 9 faktur, 4 odběratelé, bez poloh"
-export function summaryText(m: Pick<TransferManifest, 'summary' | 'noLocations'>): string {
+export function summaryText(m: Pick<TransferManifest, 'summary' | 'noLocations' | 'sideIncomes'>): string {
   const s = m.summary;
   return [
     plural(s.days, 'den', 'dny', 'dní'),
@@ -279,6 +281,7 @@ export function summaryText(m: Pick<TransferManifest, 'summary' | 'noLocations'>
     plural(s.invoices, 'faktura', 'faktury', 'faktur'),
     plural(s.clients, 'odběratel', 'odběratelé', 'odběratelů'),
     m.noLocations ? 'bez poloh' : 'včetně poloh',
+    ...(m.sideIncomes ? ['včetně příležitostných příjmů'] : []),
   ].join(', ');
 }
 

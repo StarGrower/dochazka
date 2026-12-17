@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 
 import { safeFileName, todayIso } from '../../../packages/core/format';
+import { getSettings } from '../../../packages/core/db';
 import { getIssuer, type IssuerState } from '../../../packages/core/issuer';
 import { buildPackage, confirmHandOver } from '../../../packages/core/transferData';
 import { MIN_PASSWORD_LENGTH, normalizePassword, packToZip, summaryText } from '../../../packages/core/transferFormat';
@@ -27,12 +28,15 @@ export default function Send({ profile, onDone }: { profile: Profile; onDone(): 
   const [repeat, setRepeat] = useState('');
   const [visible, setVisible] = useState(false);
   const [handOver, setHandOver] = useState(false);
+  const [hasIncomes, setHasIncomes] = useState(false); // sekce je zapnutá
+  const [sideIncomes, setSideIncomes] = useState(false); // vždy znovu vypnuté
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ path: string; text: string; handOver: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     savedPasswords().then((list) => setSaved(list[0] ?? null)).catch((e) => setError(message(e)));
+    getSettings().then((s) => setHasIncomes(s.sideIncomeEnabled)).catch((e) => setError(message(e)));
     getIssuer().then(setIssuer).catch((e) => setError(message(e)));
   }, []);
 
@@ -45,7 +49,7 @@ export default function Send({ profile, onDone }: { profile: Profile; onDone(): 
     try {
       const path = await pickSave(`Dochazka_${safeFileName(profile.name) || 'Ja'}_${todayIso()}_z-pocitace.dprenos`);
       if (path) {
-        const pack = await buildPackage({ scope: { kind: 'all' }, noLocations: false, handOver });
+        const pack = await buildPackage({ scope: { kind: 'all' }, noLocations: false, handOver, sideIncomes });
         await writeFile(path, await seal(packToZip(pack), saved ?? clean));
         await confirmHandOver(pack);
         if (!saved) await rememberPassword(clean);
@@ -103,6 +107,12 @@ export default function Send({ profile, onDone }: { profile: Profile; onDone(): 
             <label className="panel row" style={{ gap: 12, flexWrap: 'nowrap' }}>
               <input type="checkbox" className="check" checked={handOver} onChange={(e) => setHandOver(e.target.checked)} />
               <span><b>Předat vystavování faktur telefonu</b><br /><span className="muted small">Vystavuje vždy jen jedno zařízení, aby dvě faktury neměly stejné číslo. Počítač pak umí jen koncepty.</span></span>
+            </label>
+          )}
+          {hasIncomes && (
+            <label className="panel row" style={{ gap: 12, flexWrap: 'nowrap' }}>
+              <input type="checkbox" className="check" checked={sideIncomes} onChange={(e) => setSideIncomes(e.target.checked)} />
+              <span><b>Včetně příležitostných příjmů</b><br /><span className="muted small">Jen do tvého telefonu. Soubor pro někoho jiného s nimi nevytvářej.</span></span>
             </label>
           )}
           <div className="row"><button className="btn p" disabled={busy || saved === undefined || problem !== null} onClick={send}><Icon name="poslat" size={18} />{busy ? 'Vytvářím…' : 'Vytvořit soubor…'}</button></div>

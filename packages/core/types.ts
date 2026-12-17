@@ -452,6 +452,10 @@ export interface AppSettings {
   invoiceDayOrder: DayOrder; // totéž pro výpis prací na faktuře
   invoiceOverdueReminders: boolean; // upozornění den a 8 dní po splatnosti (lib/invoiceReminders.ts)
   invoiceReminderTemplate: string; // text upomínky se zástupnými {cislo}, {castka}, … (lib/invoiceReminderText.ts)
+  // --- Příležitostné příjmy (sideIncome.ts) ---
+  sideIncomeEnabled: boolean; // vypnuto = sekce není vidět, data zůstávají
+  sideIncomeLock: boolean; // telefon: Face ID / kód při každém otevření
+  sideIncomeLimitKc: number; // roční hranice, ověřit aktuální výši
   // --- Trasy jízd (etapa 3) ---
   routeTrackingEnabled: boolean; // GPS během přejezdu (jen úsporný režim)
   routeQuality: RouteQuality;
@@ -463,6 +467,9 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  sideIncomeEnabled: false,
+  sideIncomeLock: false,
+  sideIncomeLimitKc: 30000,
   defaultDayLengthHours: 8,
   roundingMinutes: 0,
   roundingMode: 'nearest',

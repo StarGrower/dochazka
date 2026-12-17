@@ -43,7 +43,7 @@ export function formatDayLabel(isoDate: string): string {
   const [year, month, day] = isoDate.split('-').map(Number);
   const date = new Date(year, month - 1, day);
   const weekday = WEEKDAYS_CS_SHORT[(date.getDay() + 6) % 7]; // getDay(): 0=neděle
-  return `${weekday} ${day}. ${MONTHS_CS[month - 1].toLowerCase()} ${year}`;
+  return `${weekday} ${day}. ${MONTHS_CS_GENITIVE[month - 1]} ${year}`;
 }
 
 const MONTHS_CS_GENITIVE = ['ledna', 'února', 'března', 'dubna', 'května', 'června', 'července', 'srpna', 'září', 'října', 'listopadu', 'prosince'];

@@ -88,6 +88,7 @@ export const SYNC_ENTITIES: SyncEntity[] = [
     softRefs: ['remainder_consumed_by'],
   },
   { table: 'settings', naturalKey: ['key'] }, // jen SHARED_SETTINGS
+  { table: 'side_incomes' }, // jen na výslovnou volbu, viz isSideIncome
 ];
 
 // Nastavení společné pro telefon i počítač. Ostatní (poloha, připomenutí,
@@ -101,11 +102,32 @@ export const SHARED_SETTINGS = [
   'recent_custom_colors',
 ];
 
+// Příležitostné příjmy: nikdy se nepřenášejí samy od sebe. Bez volby „Včetně
+// příležitostných příjmů“ o nich balíček mlčí úplně (záznamy, stopy po
+// smazaných, potvrzení, počty i hranice). Do záznamu změn se nepíšou.
+const SIDE_INCOME_LIMIT = 'side_income_limit_kc';
+export const isSideIncome = (table: string, key: unknown) => table === 'side_incomes' || (table === 'settings' && key === SIDE_INCOME_LIMIT);
+export const SYNCED_SETTINGS = [...SHARED_SETTINGS, SIDE_INCOME_LIMIT];
+
 export const UUID_SQL = 'lower(hex(randomblob(16)))';
 export const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 // Import z počítače triggery vypne (jinak by vlastní zápis vypadal jako
 // ruční změna a mazání podle balíčku by znovu vytvořilo tombstony).
 export const ENABLED = "NOT EXISTS (SELECT 1 FROM sync_state WHERE key = 'triggers_off')";
+
+export const SIDE_INCOMES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS side_incomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT NOT NULL UNIQUE DEFAULT (${UUID_SQL}),
+    date TEXT NOT NULL,
+    payer TEXT NOT NULL DEFAULT '',
+    work TEXT NOT NULL DEFAULT '',
+    amount_kc REAL NOT NULL,
+    payment TEXT NOT NULL DEFAULT 'cash',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT
+  );
+`;
 
 export const SYNC_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS sync_state (

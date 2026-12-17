@@ -61,6 +61,8 @@ declare class DochazkaNativeModule extends NativeModule<DochazkaNativeEvents> {
   suggestTransferPassword(): string;
   encryptTransfer(sourcePath: string, destinationPath: string): Promise<number>; // velikost
   decryptTransfer(sourcePath: string, destinationPath: string, password: string): Promise<void>; // '' = z Klíčenky
+  // --- Face ID / Touch ID, jinak kód telefonu; '' = ověřeno, 'cancel' = zrušeno, jinak text chyby ---
+  authenticateOwner(reason: string): Promise<string>;
   // --- stav zařízení ---
   provisioningExpiry(): string; // ISO, '' = nelze zjistit
   backgroundRefreshStatus(): Promise<'available' | 'denied' | 'restricted' | 'unknown'>;

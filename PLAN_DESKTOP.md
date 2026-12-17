@@ -383,7 +383,7 @@ zařízení nevydají stejné číslo faktury a každá změna je v záznamu doh
 **K ověření předem:** PDF přes WebView2, Windows Hello v appce mimo Microsoft
 Store. Zámek chrání před zvědavým kolegou, databázi nešifruje (kapitola 7).
 
-### Úpravy 1–5 (17. 12. 2026)
+### Úpravy 1–5 (17. 12. 2026) · HOTOVO
 
 Po dokončení etapy C, před etapou D. Po každém bodu commit a push. Migrace jen
 přidávají, se zálohou a synchronizačními poli (UUID, `updated_at`, tombstone,
@@ -431,7 +431,8 @@ základ). Výpočty jsou v `packages/core`, ať mobil i PC počítají stejně. 
   výši“), upozornění při 80 % a při překročení.
 - `.dprenos`: jen mezi zařízeními téže osoby a jen s volbou „Včetně
   příležitostných příjmů“ (výchozí vypnuto). Import do databáze jiné osoby se odmítne.
-- Roční přehled příjmů (etapa H): samostatný řádek.
+- Roční přehled příjmů (etapa H): samostatný řádek. Součet za rok dává
+  `sideIncomeTotal(rok)`; řádek jen když je sekce zapnutá a odemčená.
 
 ### D · Více lidí
 
@@ -548,7 +549,7 @@ přehlédnout. PC upozorňuje jen při spuštěné appce, na pozadí neběží.
 
 **Obsah**
 - kalendář plateb: zálohy na pojištění, daň; termíny a částky nastavitelné
-- roční přehled příjmů
+- roční přehled příjmů (příležitostné příjmy samostatným řádkem, viz Úpravy 1–5)
 - hlídání obratu kvůli DPH, hranice nastavitelná
 - záloha na externí disk nebo do složky OneDrive
 - zálohové faktury, dobropisy, šablony a opakované faktury, ceník položek

@@ -18,6 +18,7 @@ const PATHS: Record<string, ReactNode> = {
   ok: <path d="M5 12l5 5 9-10" />,
   zamek: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
   nastaveni: <path d="M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h9M17 18h3M15 16v4" />,
+  prijmy: <><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="3" /><path d="M6 10v4M18 10v4" /></>,
   telefon: <><rect x="5" y="2" width="14" height="20" rx="3" /><path d="M10 18h4" /></>,
 };
 

@@ -19,7 +19,7 @@
 // záznam přijde, otisk se změní a odkaz se doplní.
 
 import { getDb, getSyncState } from './db';
-import { SYNC_ENTITIES, type SyncEntity } from './syncSchema';
+import { isSideIncome, SYNC_ENTITIES, type SyncEntity } from './syncSchema';
 import { getPeerState } from './syncPeers';
 import { collectRecords, mapInvoiceJson, NO_ORDER } from './transferData';
 import { contentHash, transferError, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
@@ -102,7 +102,7 @@ export async function compareWithPackage(p: TransferPackage): Promise<Comparison
 
   const local = new Map<string, TransferRecord>();
   const known = new Set<string>();
-  for (const [table, rows] of Object.entries((await collectRecords({ kind: 'all' }, true)).records)) {
+  for (const [table, rows] of Object.entries((await collectRecords({ kind: 'all' }, true, true)).records)) {
     for (const r of rows) {
       local.set(itemKey(table, r.uuid), r);
       known.add(itemKey(table, r.uuid));
@@ -126,10 +126,12 @@ export async function compareWithPackage(p: TransferPackage): Promise<Comparison
 
   const isMe = (x: { deviceId: string; branchId: string }) => x.deviceId === me.deviceId && x.branchId === me.branchId;
   const acks = new Map(p.acks.filter(isMe).map((a): [string, Version] => [itemKey(a.table, a.uuid), { hash: a.hash, geo: a.geoHash }]));
-  const newer = newerBase(p.manifest.seen?.find(isMe) ?? null, await getPeerState(p.manifest.deviceId, p.manifest.branchId, me.branchId));
+  const common = newerBase(p.manifest.seen?.find(isMe) ?? null, await getPeerState(p.manifest.deviceId, p.manifest.branchId, me.branchId));
+  const incomes = newerBase(p.manifest.sideIncomes?.seen.find(isMe) ?? null, await getPeerState(p.manifest.deviceId, p.manifest.branchId, me.branchId, 'prijmy'));
 
   const items: ImportItem[] = [];  const add = (table: string, uuid: string, incoming: TransferRecord | null) => {
     const k = itemKey(table, uuid);
+    const newer = isSideIncome(table, uuid) ? incomes : common;
     const bases = [base.get(k) ?? null, acks.get(k) ?? null];
     const [old, ack] = newer === 'ack' && bases[1] ? [bases[1], bases[1]] : newer === 'base' && bases[0] ? [bases[0], bases[0]] : [bases[0] ?? bases[1], bases[1] ?? bases[0]];
     const version: Version = incoming ? { hash: incoming.hash, geo: incoming.geoHash ?? null } : { hash: DELETED, geo: null };

@@ -3,7 +3,7 @@
 
 import { formatDayLong, formatKc, formatNumberCs, formatQuantity, toIsoDate } from './format';
 import { issuerAfterImport, type IssuerState } from './issuer';
-import { SYNC_ENTITIES } from './syncSchema';
+import { isSideIncome, SYNC_ENTITIES } from './syncSchema';
 import { itemKey, type Comparison, type ImportItem, type MergeAction } from './transferMerge';
 import type { TransferPackage, TransferRecord, TransferValue } from './transferFormat';
 import type { RateUnit } from './types';
@@ -42,7 +42,7 @@ export const KIND: Record<string, string> = {
   invoice_batches: 'Podklad k faktuře', order_expenses: 'Výdaj', day_notes: 'Poznámka ke dni', day_work_records: 'Zápis práce', visits: 'Pobyt', trips: 'Přejezd',
   photos: 'Fotka', service_items: 'Servisní položka', service_records: 'Servisní záznam', defects: 'Závada', fuel_entries: 'Tankování', fuel_stock_moves: 'Zásoba nafty',
   counter_readings: 'Stav počitadla', logbook_gaps: 'Kniha jízd – mezera', logbook_months: 'Kniha jízd – uzavřený měsíc', place_suggestions: 'Návrh pro místo',
-  invoices: 'Faktura', settings: 'Nastavení',
+  invoices: 'Faktura', settings: 'Nastavení', side_incomes: 'Příležitostný příjem',
 };
 
 export const FIELD: Record<string, string> = {
@@ -55,14 +55,14 @@ export const FIELD: Record<string, string> = {
   rate_day_kc: 'Sazba za den', rate_km_kc: 'Sazba za km', color: 'Barva', price_total_kc: 'Cena', invoice_batch_id: 'Vyfakturováno', price_mode: 'Cena zakázky', payment: 'Platba', category: 'Druh',
   billable: 'Fakturovat', default_unit: 'Výchozí jednotka', weekend_pct: 'Víkend %', holiday_pct: 'Svátek %', plate: 'SPZ', counter_unit: 'Počitadlo', is_home: 'Domov',
   fueled_at: 'Tankováno', counter_value: 'Stav počitadla', done_at: 'Provedeno', work_done: 'Práce', material: 'Materiál', done_by: 'Provedl', severity: 'Závažnost',
-  resolved_at: 'Vyřešeno', resolution_note: 'Řešení', month: 'Měsíc', no_location: 'Bez polohy',
+  resolved_at: 'Vyřešeno', resolution_note: 'Řešení', month: 'Měsíc', no_location: 'Bez polohy', payer: 'Pro koho', work: 'Popis práce',
 };
 
 export const STATUS: Record<string, string> = {
   draft: 'koncept', issued: 'vystavená', paid: 'zaplacená', cancelled: 'zrušená', preparing: 'připravuje se', running: 'běží', done: 'dokončená', invoiced: 'vyfakturovaná',
 };
 
-const DAY_COLUMN: Record<string, string> = { day_work_records: 'date', day_notes: 'date', order_expenses: 'date', visits: 'start_at', trips: 'start_at', fuel_entries: 'fueled_at' };
+const DAY_COLUMN: Record<string, string> = { day_work_records: 'date', day_notes: 'date', order_expenses: 'date', visits: 'start_at', trips: 'start_at', fuel_entries: 'fueled_at', side_incomes: 'date' };
 // Den je "nový", když v něm u mě nic z toho nebylo.
 const DAY_TABLES = ['day_work_records', 'day_notes', 'visits', 'trips'];
 
@@ -121,6 +121,8 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
         return `${d.status === 'draft' ? 'Koncept' : String(d.number)} · ${formatKc(Number(d.total_kc))} · ${STATUS[String(d.status)] ?? ''}`;
       case 'order_expenses':
         return `${String(d.description) || 'Výdaj'} · ${formatKc(Number(d.amount_kc))}`;
+      case 'side_incomes':
+        return [String(d.payer), String(d.work), formatKc(Number(d.amount_kc))].filter(Boolean).join(' · ');
       case 'fuel_entries':
         return `${formatNumberCs(Number(d.liters))} l`;
       case 'settings':
@@ -144,6 +146,8 @@ export function buildPreview(c: Comparison, p: TransferPackage, mine: IssuerStat
         : [];
     const side = (x: TransferRecord | null): PreviewSide | null => {
       if (!x) return null;
+      // Sekce může být na tomhle zařízení skrytá nebo zamčená: údaje jen tam, kde je třeba vybrat verzi.
+      if (isSideIncome(i.table, i.uuid) && i.action !== 'conflict') return { headline: KIND.side_incomes, details: [], updatedAt: x.updatedAt };
       const details = differs.filter((k) => FIELD[k]).map((k) => `${FIELD[k]}: ${value(i.table, k, x.data[k])}`);
       if (differs.length > 0 && details.length === 0) details.push('liší se vnitřní údaje');
       if (i.local && i.incoming && differs.length === 0) details.push('liší se souřadnice');

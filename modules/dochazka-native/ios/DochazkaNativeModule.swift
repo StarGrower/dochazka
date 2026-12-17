@@ -160,6 +160,12 @@ public final class DochazkaNativeModule: Module {
       }
     }
 
+    // --- zámek sekce ---
+
+    AsyncFunction("authenticateOwner") { (reason: String, promise: Promise) in
+      DeviceOwner.authenticate(reason: reason) { result in promise.resolve(result) }
+    }.runOnQueue(.main)
+
     // --- stav zařízení ---
 
     Function("provisioningExpiry") { () -> String in

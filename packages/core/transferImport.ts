@@ -13,7 +13,7 @@ import { getDb, getSyncState } from './db';
 import type { BindValue, Database } from './database';
 import { getIssuer, issuerAfterImport, saveIssuer } from './issuer';
 import { savePeerState } from './syncPeers';
-import { SHARED_SETTINGS, SYNC_ENTITIES, type SyncEntity } from './syncSchema';
+import { SYNC_ENTITIES, SYNCED_SETTINGS, type SyncEntity } from './syncSchema';
 import { mapInvoiceJson, NO_ORDER } from './transferData';
 import { compareWithPackage, DELETED, itemKey, summarize, type ImportItem, type ImportPlan } from './transferMerge';
 import { transferError, type TransferChange, type TransferPackage, type TransferRecord, type TransferValue } from './transferFormat';
@@ -26,7 +26,7 @@ export type ConflictChoice = 'mine' | 'theirs';
 // Databáze, do které ještě nikdo nic nezapsal (jen předvyplněné stroje).
 export async function isPristine(): Promise<boolean> {
   const db = await getDb();
-  for (const t of ['day_work_records', 'visits', 'trips', 'places', 'orders', 'clients', 'invoices', 'day_notes', 'sync_imports']) {
+  for (const t of ['day_work_records', 'visits', 'trips', 'places', 'orders', 'clients', 'invoices', 'day_notes', 'side_incomes', 'sync_imports']) {
     if (await db.getFirstAsync(`SELECT 1 as x FROM ${t} LIMIT 1`)) return false;
   }
   return true;
@@ -39,7 +39,7 @@ export async function adoptPerson(personUuid: string): Promise<void> {
   await (await getDb()).withExclusiveTransactionAsync(async (txn) => {
     await txn.runAsync("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('triggers_off', '1')");
     await txn.execAsync('DELETE FROM work_categories; DELETE FROM machine_templates; DELETE FROM sync_deleted; DELETE FROM change_log;');
-    await txn.runAsync(`DELETE FROM settings WHERE key IN (${SHARED_SETTINGS.map(() => '?').join(', ')})`, SHARED_SETTINGS);
+    await txn.runAsync(`DELETE FROM settings WHERE key IN (${SYNCED_SETTINGS.map(() => '?').join(', ')})`, SYNCED_SETTINGS);
     await txn.runAsync('UPDATE people SET uuid = ? WHERE id = ?', [personUuid, ME_ID]);
     await txn.runAsync("DELETE FROM sync_state WHERE key = 'triggers_off'");
   });
@@ -128,7 +128,7 @@ class Writer {
     if (r.geo) for (const c of e.geo ?? []) cols.set(c, r.geo[c] ?? null);
 
     if (e.table === 'settings') {
-      if (!SHARED_SETTINGS.includes(String(r.data.key))) return;
+      if (!SYNCED_SETTINGS.includes(String(r.data.key))) return;
       if (r.data.key === 'default_category_ids') {
         const ids = (JSON.parse(String(r.data.value)) as string[]).map((u) => this.ref('work_categories', u)).filter((x) => x !== null);
         cols.set('value', JSON.stringify(ids));
@@ -261,6 +261,7 @@ export async function applyImport(p: TransferPackage, choices: Record<string, Co
   const full = p.manifest.scope.kind === 'all';
   const me = await getSyncState();
   const seen = p.manifest.seen?.find((s) => s.deviceId === me.deviceId && s.branchId === me.branchId)?.any ?? 0;
+  const incomesSeen = p.manifest.sideIncomes?.seen.find((s) => s.deviceId === me.deviceId && s.branchId === me.branchId)?.any ?? 0;
   const issuerNow = await getIssuer();
   const issuer = issuerAfterImport(issuerNow, p.manifest.issuer ?? { who: 'sender', term: 0 }, full);
   await (await getDb()).withExclusiveTransactionAsync(async (txn) => {
@@ -285,6 +286,7 @@ export async function applyImport(p: TransferPackage, choices: Record<string, Co
     await insertMany(txn, 'sync_base', ['device_id', 'branch_id', 'table_name', 'uuid', 'hash', 'geo_hash'], based.map((i) => [deviceId, branchId, i.table, i.uuid, i.version.hash, i.version.geo]));
     await insertMany(txn, 'sync_peers', ['device_id', 'branch_id', 'last_seq', 'last_package_id', 'person_name', 'last_imported_at'], [[deviceId, branchId, seq, packageId, person.name, now]]);
     await savePeerState(txn, { deviceId, branchId, seq, full, myBranch: me.branchId, exportSeq: me.exportSeq, seen });
+    if (p.manifest.sideIncomes) await savePeerState(txn, { deviceId, branchId, seq, full, myBranch: me.branchId, exportSeq: me.exportSeq, seen: incomesSeen }, 'prijmy');
     if (issuer !== issuerNow) await saveIssuer(issuer, txn);
     await txn.runAsync('INSERT INTO sync_imports (package_id, device_id, branch_id, seq, imported_at, backup_path, summary_json) VALUES (?, ?, ?, ?, ?, ?, ?)', [
       packageId, deviceId, branchId, seq, now, backupPath, JSON.stringify(plan.counts),

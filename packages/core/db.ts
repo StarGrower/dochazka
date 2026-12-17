@@ -30,7 +30,7 @@ import { CHANGE_LOG_TABLE_SQL, changeLogTriggersSql } from './changeLogSchema';
 import { databaseDriver, type Database } from './database';
 import { localDayBounds } from './dayTimeline';
 import { paletteColorAt } from './palette';
-import { SYNC_ENTITIES, SYNC_IDENTITY_SQL, SYNC_TABLES_SQL, syncTriggersSql, UUID_SQL } from './syncSchema';
+import { SIDE_INCOMES_TABLE_SQL, SYNC_ENTITIES, SYNC_IDENTITY_SQL, SYNC_TABLES_SQL, syncTriggersSql, UUID_SQL } from './syncSchema';
 import type {
   AppSettings,
   CategoryKind,
@@ -225,7 +225,7 @@ async function migrateAddCategoryKind(db: Database): Promise<void> {
 // telefonu se nesmí ztratit". Migrace samy nic fyzicky nemažou (jen
 // is_deleted / přesun do *_removed tabulek).
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 // Záloha se dělá před první čekající migrací; jméno podle verze, ze které
 // se migruje (existující záloha se nikdy nepřepisuje).
 function backupFileName(fromVersion: number): string {
@@ -239,6 +239,7 @@ function backupFileName(fromVersion: number): string {
   if (fromVersion === 13) return 'dochazka-zaloha-pred-zaznamem-zmen.db';
   if (fromVersion === 14) return 'dochazka-zaloha-pred-upravami-1-5.db';
   if (fromVersion === 15) return 'dochazka-zaloha-pred-soukromymi-jizdami.db';
+  if (fromVersion === 16) return 'dochazka-zaloha-pred-prilezitostnymi-prijmy.db';
   // v2 -> "před etapou 3", v3 -> "před etapou 4" (verze DB = číslo etapy)
   return `dochazka-zaloha-pred-etapou-${fromVersion + 1}.db`;
 }
@@ -335,6 +336,12 @@ async function runVersionedMigrations(db: Database, hadExistingDb: boolean): Pro
     for (const t of ['log_ins_trips', 'log_uuid_trips', 'log_upd_trips', 'log_del_trips']) await db.execAsync(`DROP TRIGGER IF EXISTS ${t}`);
     await db.execAsync(changeLogTriggersSql());
     await db.execAsync('PRAGMA user_version = 16');
+  }
+  if (version < 17) {
+    // Příležitostné příjmy: jen nová tabulka a její triggery.
+    await db.execAsync(SIDE_INCOMES_TABLE_SQL);
+    await db.execAsync(syncTriggersSql());
+    await db.execAsync('PRAGMA user_version = 17');
   }
 }
 
@@ -1084,6 +1091,7 @@ async function migrateV12InvoiceVersions(db: Database): Promise<void> {
 // místo přišlo v přenosu bez souřadnic (použije až import).
 async function migrateV13Sync(db: Database): Promise<void> {
   await db.execAsync(SYNC_TABLES_SQL);
+  await db.execAsync(SIDE_INCOMES_TABLE_SQL); // v17; syncTriggersSql ji už potřebuje
   for (const { table } of SYNC_ENTITIES) await addColumnIfMissing(db, table, 'updated_at', 'TEXT');
   await addColumnIfMissing(db, 'places', 'coords_hidden', 'INTEGER NOT NULL DEFAULT 0');
   await db.execAsync(syncTriggersSql());
@@ -1599,6 +1607,9 @@ const SETTINGS_KEYS: { [K in keyof AppSettings]: string } = {
   invoiceDayOrder: 'invoice_day_order',
   invoiceOverdueReminders: 'invoice_overdue_reminders',
   invoiceReminderTemplate: 'invoice_reminder_template',
+  sideIncomeEnabled: 'side_income_enabled',
+  sideIncomeLock: 'side_income_lock',
+  sideIncomeLimitKc: 'side_income_limit_kc',
   routeTrackingEnabled: 'route_tracking_enabled',
   routeQuality: 'route_quality',
   minTripMeters: 'min_trip_meters',

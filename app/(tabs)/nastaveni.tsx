@@ -82,6 +82,12 @@ export default function SettingsHubScreen() {
           onPress={() => router.push('/invoice/clients')}
         />
         <SettingsRow
+          icon="banknote"
+          title="Příležitostné příjmy"
+          description="Zapnout nebo vypnout, zámek, roční hranice"
+          onPress={() => router.push('/settings/prijmy')}
+        />
+        <SettingsRow
           icon="gearshape"
           title="Aplikace"
           description="Písmo, ladicí deník, reset"

@@ -173,7 +173,7 @@ async function main() {
       assert.equal(strFromU8(file.subarray(0, 8)), 'DPRENOS1');
       const back = unpackZip(decryptTransfer(file, `${PASSWORD.normalize('NFD')} `), db.SCHEMA_VERSION);
       assert.deepEqual(back, p);
-      assert.deepEqual(Object.keys(p.records), SYNC_ENTITIES.map((e) => e.table));
+      assert.deepEqual(Object.keys(p.records), SYNC_ENTITIES.map((e) => e.table).filter((t) => t !== 'side_incomes')); // ty jen na výslovnou volbu
       assert.equal(p.records.day_work_records.length, 4);
       const inv = p.records.invoices[0].data as Record<string, unknown> & { items: unknown[]; versions: { snapshot_json: string }[]; reminders: unknown[] };
       assert.deepEqual([inv.items.length, inv.versions.length, inv.reminders.length], [1, 1, 1]);

@@ -15,6 +15,7 @@ import ScreenHeader from '@/components/ScreenHeader';
 import SegmentedControl from '@/components/SegmentedControl';
 import ToggleRow from '@/components/ToggleRow';
 import { countOwnChanges } from '@/lib/changeLog';
+import { getSettings } from '@/lib/db';
 import { todayIso } from '@/lib/format';
 import { czDate, parseCzDate } from '@/lib/invoiceCalc';
 import { getIssuer, takeOverIssuing, type IssuerRole } from '@/lib/issuer';
@@ -44,6 +45,8 @@ export default function PrenosScreen() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [noLocations, setNoLocationsState] = useState(true);
+  const [hasIncomes, setHasIncomes] = useState(false); // sekce příležitostných příjmů je zapnutá
+  const [sideIncomes, setSideIncomes] = useState(false); // vždy znovu vypnuté
   const [hasPassword, setHasPassword] = useState(false);
   const [last, setLast] = useState<ExportRecord | null>(null);
   const [result, setResult] = useState<{ file: File; record: ExportRecord } | null>(null);
@@ -60,6 +63,7 @@ export default function PrenosScreen() {
   const load = useCallback(async () => {
     setHasPassword(DochazkaNative.hasTransferPassword());
     setOrders(await listOrders());
+    setHasIncomes((await getSettings()).sideIncomeEnabled);
     setNoLocationsState(await getNoLocations());
     setLast(await getLastExport());
     setIssuer((await getIssuer()).role);
@@ -100,7 +104,7 @@ export default function PrenosScreen() {
     try {
       // Ať se stihne překreslit (balení delších dat na chvíli zabere celé vlákno).
       await new Promise((r) => setTimeout(r, 50));
-      const done = await exportTransfer({ scope: handOver.current ? { kind: 'all' } : chosen, noLocations, handOver: handOver.current });
+      const done = await exportTransfer({ scope: handOver.current ? { kind: 'all' } : chosen, noLocations, handOver: handOver.current, sideIncomes: sideIncomes && kind === 'all' });
       setIssuer((await getIssuer()).role);
       setResult(done);
       setLast(done.record);
@@ -298,6 +302,14 @@ export default function PrenosScreen() {
             setNoLocations(v);
           }}
         />
+        {hasIncomes && kind === 'all' && (
+          <ToggleRow
+            label="Včetně příležitostných příjmů"
+            description="Jen do tvého počítače. Soubor pro někoho jiného s nimi nevytvářej."
+            value={sideIncomes}
+            onValueChange={setSideIncomes}
+          />
+        )}
 
         <TouchableOpacity style={[styles.primary, busy && styles.disabled]} onPress={handleExport} disabled={busy}>
           {busy ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.primaryText}>EXPORTOVAT</Text>}

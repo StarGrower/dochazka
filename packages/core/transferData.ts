@@ -18,7 +18,7 @@ import { toIsoDate } from './format';
 import { getIssuer, issuerForPackage, saveIssuer, type IssuerState } from './issuer';
 import { effectiveOrders } from './orders';
 import { seenPackages } from './syncPeers';
-import { SHARED_SETTINGS, SYNC_ENTITIES, UUID_SQL, type SyncEntity } from './syncSchema';
+import { isSideIncome, SYNC_ENTITIES, SYNCED_SETTINGS, UUID_SQL, type SyncEntity } from './syncSchema';
 import {
   contentHash,
   TRANSFER_FORMAT,
@@ -42,6 +42,7 @@ export interface ExportOptions {
   scope: ExportScope;
   noLocations: boolean;
   handOver?: boolean; // předat druhé straně vystavování faktur (jen se všemi daty)
+  sideIncomes?: boolean; // včetně příležitostných příjmů: jen mezi mými zařízeními, tedy jen se všemi daty
 }
 
 interface Loaded {
@@ -61,7 +62,7 @@ async function load(): Promise<Loaded> {
   for (const e of SYNC_ENTITIES) {
     const columns = (await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${e.table})`)).map((c) => c.name).filter((c) => !e.skip?.includes(c));
     let list = await db.getAllAsync<Row>(`SELECT ${columns.join(', ')} FROM ${e.table} ${e.where ? `WHERE ${e.where}` : ''}`);
-    if (e.table === 'settings') list = list.filter((r) => SHARED_SETTINGS.includes(String(r.key)));
+    if (e.table === 'settings') list = list.filter((r) => SYNCED_SETTINGS.includes(String(r.key)));
     rows.set(e.table, list);
     byId.set(e.table, new Map(list.filter((r) => typeof r.id === 'number').map((r) => [r.id as number, r])));
   }
@@ -267,13 +268,15 @@ export interface CollectedRecords {
   chosen: Map<string, Set<Row>>;
 }
 
-export async function collectRecords(scope: ExportScope, withGeo: boolean): Promise<CollectedRecords> {
+export async function collectRecords(scope: ExportScope, withGeo: boolean, sideIncomes = false): Promise<CollectedRecords> {
   const l = await load();
   const chosen = await selectRows(l, scope);
+  if (!sideIncomes) for (const [table, rows] of chosen) for (const r of rows) if (isSideIncome(table, r.key)) rows.delete(r);
   const c = new Converter(l);
   const extra = await nested(l, c);
   const records: Record<string, TransferRecord[]> = {};
   for (const e of SYNC_ENTITIES) records[e.table] = [...chosen.get(e.table)!].map((r) => c.record(e, r, extra(e.table, r), withGeo));
+  if (!sideIncomes) delete records.side_incomes;
   return { records, chosen };
 }
 
@@ -316,7 +319,8 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
   const db = await getDb();
   const { issuer } = issuerForPackage(await getIssuer(), options.handOver ?? false, options.scope.kind === 'all');
   const withGeo = !options.noLocations;
-  const { records, chosen } = await collectRecords(options.scope, withGeo);
+  const sideIncomes = options.sideIncomes === true && options.scope.kind === 'all';
+  const { records, chosen } = await collectRecords(options.scope, withGeo, sideIncomes);
   // Samé prázdné polohy = odesílatel je nezná (data bez poloh); poslané by
   // na druhé straně smazaly ty skutečné.
   for (const r of Object.values(records).flat()) {
@@ -351,10 +355,11 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
     }
   }
 
-  const deleted = await db.getAllAsync<TransferTombstone>('SELECT table_name as "table", uuid, deleted_at as deletedAt FROM sync_deleted ORDER BY deleted_at');
-  const acks = await db.getAllAsync<TransferAck>(
-    'SELECT device_id as deviceId, branch_id as branchId, table_name as "table", uuid, hash, geo_hash as geoHash FROM sync_base'
-  );
+  const allowed = (x: { table: string; uuid: string }) => sideIncomes || !isSideIncome(x.table, x.uuid);
+  const deleted = (await db.getAllAsync<TransferTombstone>('SELECT table_name as "table", uuid, deleted_at as deletedAt FROM sync_deleted ORDER BY deleted_at')).filter(allowed);
+  const acks = (
+    await db.getAllAsync<TransferAck>('SELECT device_id as deviceId, branch_id as branchId, table_name as "table", uuid, hash, geo_hash as geoHash FROM sync_base')
+  ).filter(allowed);
 
   // Záznam změn: u částečného exportu jen k přenášeným záznamům.
   const log = await db.getAllAsync<TransferChange>(
@@ -379,6 +384,7 @@ export async function buildPackage(options: ExportOptions): Promise<TransferPack
     issuingDeviceId: issuer.who === 'sender' ? deviceId : '',
     issuer,
     seen: await seenPackages(),
+    ...(sideIncomes ? { sideIncomes: { seen: await seenPackages('prijmy') } } : {}),
     person: { uuid: String(me?.uuid ?? ''), name: profileName.trim() || String(me?.name ?? 'Já') },
     createdAt: new Date().toISOString(),
     scope: scopeForManifest(options.scope, chosen),

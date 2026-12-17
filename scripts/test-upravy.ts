@@ -16,10 +16,13 @@ import * as orders from '../packages/core/orders';
 import { collectOrdersReport, filterOrders, orderFilterChoices, ordersFileNames, ordersReportHtml, ordersReportXlsx, sheetNames, splitOrders, toggleAll, withOptions } from '../packages/core/ordersReport';
 import { collectReport } from '../packages/core/report';
 import { buildPackage, collectRecords, type ExportOptions } from '../packages/core/transferData';
-import { packToZip, unpackZip, type TransferPackage } from '../packages/core/transferFormat';
+import * as income from '../packages/core/sideIncome';
+import { packToZip, summaryText, unpackZip, type TransferPackage } from '../packages/core/transferFormat';
+import { buildPreview } from '../packages/core/transferPreview';
 import { getMonthTripKm, getTripsForDay, omittedText } from '../packages/core/tripKind';
 import { adoptPerson, applyImport, isPristine } from '../packages/core/transferImport';
-import { planImport } from '../packages/core/transferMerge';
+import { compareWithPackage, planImport } from '../packages/core/transferMerge';
+import { getIssuer } from '../packages/core/issuer';
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
 const sqlite = require('expo-sqlite') as { openDatabaseAsync(name: string): Promise<Database>; deleteDatabaseAsync(name: string): Promise<void> };
@@ -254,6 +257,101 @@ async function main() {
       assert.deepEqual(orderFilterChoices(list), { clients: [], statuses: ['running'] });
       assert.deepEqual(toggleAll([99, orderA], list.slice(0, 1), true), [99, orderA, list[0].id]);
       assert.deepEqual(toggleAll([99, orderA], list, false), [99]);
+    }]
+  );
+
+  const WITH: ExportOptions = { ...ALL, sideIncomes: true };
+  const year = 2026;
+  const add = (o: Partial<income.SideIncomeDraft>) => income.saveSideIncome(null, { ...income.newSideIncome('2026-11-20'), amountKc: 1000, payer: 'Soused Novák', work: 'Sekání zahrady', ...o });
+  const seenIncomes = async () => (await income.listSideIncomes(year)).map((i) => i.amountKc).sort((a, b) => a - b);
+  tests.push(
+    ['příležitostné příjmy: záznam, roční součet a hranice', async () => {
+      await on('telefon');
+      await assert.rejects(add({ amountKc: 0 }), /částku/);
+      await assert.rejects(add({ date: '2026-02-30' }), /datum/);
+      await add({ amountKc: 20000.5 });
+      await add({ amountKc: 4499.5, payment: 'account' });
+      await add({ date: '2025-12-31', amountKc: 900 });
+      const y = await income.getSideIncomeYear(year);
+      assert.deepEqual([y.totalKc, y.items.length, y.years.includes(2025)], [24500, 2, true]);
+      const text = (t: string) => t.replace(/\u00A0/g, ' ');
+      assert.equal(text(income.limitState(24500, 30000, 2026, 2026).text), 'Letos 24 500 Kč z 30 000 Kč');
+      assert.deepEqual([23999, 24000, 30000, 30001].map((t) => income.limitState(t, 30000, 2026, 2026).level), ['ok', 'near', 'near', 'over']);
+      assert.equal(income.limitState(30001, 30000, 2026, 2026).warning, 'Příjmy nad hranici se uvádějí v daňovém přiznání.');
+      assert.equal(text(income.incomeKc(20000.5)), '20 000,50 Kč');
+      assert.equal(await income.sideIncomeTotal(2025), 900);
+      const html = income.receiptHtml({ ...y.items[0], payer: '<b>Novák</b>' }, { profileName: 'Jan Vzorný', profileAddress: '' });
+      assert.ok(html.includes('&lt;b&gt;Novák') && !/IČO|DIČ|QR|[Ff]aktur/.test(html));
+    }],
+    ['příležitostné příjmy nejsou ve výkazech, zakázkách, kalendáři ani v záznamu změn', async () => {
+      const r = await report('2026-11-20', '2026-11-20');
+      assert.equal(r.days.length, 0);
+      assert.equal((await db.getMonthSummary(2026, 11))['2026-11-20'], undefined);
+      assert.equal((await (await raw()).getAllAsync("SELECT 1 FROM change_log WHERE table_name = 'side_incomes' OR changes_json LIKE '%Novák%'")).length, 0);
+      assert.ok(!(await orders.listOrderSummaries()).some((o) => o.unbilledKc === 24500));
+    }],
+    ['balíček bez volby o příjmech mlčí úplně, ani část dat je nikdy nemá', async () => {
+      await db.updateSettings({ sideIncomeEnabled: true, sideIncomeLimitKc: 31000 });
+      await income.deleteSideIncome((await income.listSideIncomes(2025))[0].id);
+      await load(await send('telefon', 'pocitac', WITH));
+      assert.deepEqual(await seenIncomes(), [4499.5, 20000.5]);
+      assert.deepEqual([(await db.getSettings()).sideIncomeLimitKc, (await db.getSettings()).sideIncomeEnabled], [31000, false]);
+      for (const from of ['telefon', 'pocitac']) {
+        await on(from);
+        for (const o of [ALL, { ...WITH, scope: { kind: 'period', from: '2026-01-01', to: '2026-12-31' } }, { ...WITH, scope: { kind: 'order', orderId: (await orders.listOrders())[0].id } }] as ExportOptions[]) {
+          const p = await buildPackage(o);
+          assert.ok(!/side_income|Novák|Sekání|sideIncomes/.test(JSON.stringify({ ...p, files: Object.keys(p.files) })), `${from} ${o.scope.kind}`);
+          assert.ok(!Object.keys(unzipSync(packToZip(p))).some((n) => n.includes('side')));
+        }
+      }
+      assert.ok(/včetně příležitostných příjmů/.test(summaryText((await buildPackage(WITH)).manifest)));
+    }],
+    ['příležitostné příjmy mezi mými zařízeními: úpravy oběma směry i s balíčky bez nich mezi tím', async () => {
+      await on('pocitac');
+      const edit = async (from: number, to: number) => {
+        const i = (await income.listSideIncomes(year)).find((x) => x.amountKc === from)!;
+        await income.saveSideIncome(i.id, { ...i, amountKc: to });
+      };
+      await edit(4499.5, 5000);
+      const p = await send('pocitac', 'telefon', WITH);
+      const view = buildPreview(await compareWithPackage(p), p, await getIssuer());
+      assert.deepEqual(view.changes.filter((c) => c.kind === 'Příležitostný příjem').map((c) => [c.action, c.theirs!.headline, c.theirs!.details.length]), [['take', 'Příležitostný příjem', 0]]);
+      await load(p);
+      assert.deepEqual(await seenIncomes(), [5000, 20000.5]);
+      await load(await send('telefon', 'pocitac')); // bez příjmů: nic se neztratí
+      assert.deepEqual(await seenIncomes(), [5000, 20000.5]);
+      await on('telefon');
+      await edit(5000, 6000);
+      await income.deleteSideIncome((await income.listSideIncomes(year)).find((x) => x.amountKc === 20000.5)!.id);
+      const back = await send('telefon', 'pocitac', WITH);
+      assert.equal((await planImport(back)).counts.conflict, 0);
+      await load(back);
+      assert.deepEqual(await seenIncomes(), [6000]);
+      // obě strany jinak = rozhodne člověk
+      await edit(6000, 6100);
+      await on('telefon');
+      await edit(6000, 6200);
+      const clash = await send('telefon', 'pocitac', WITH);
+      assert.equal((await planImport(clash)).counts.conflict, 1);
+    }],
+    ['příjmy do databáze jiné osoby načíst nejdou; smazání všech dat je smaže; starší databáze se převede', async () => {
+      const p = await send('telefon', 'cizi', WITH);
+      await add({ amountKc: 77, payer: 'Cizí' });
+      assert.equal(await isPristine(), false);
+      await assert.rejects(applyImport(p, {}, null), /jiné osobě/);
+      assert.deepEqual(await seenIncomes(), [77]);
+      await db.wipeAllData();
+      assert.deepEqual(await seenIncomes(), []);
+      // databáze verze 16 (bez tabulky i triggerů)
+      const sql = await raw();
+      await sql.execAsync('DROP TABLE side_incomes; PRAGMA user_version = 16');
+      await db.closeDatabaseForRestore();
+      await db.initDb();
+      await add({ amountKc: 5 });
+      const [i] = await income.listSideIncomes(year);
+      await income.deleteSideIncome(i.id);
+      assert.equal((await (await raw()).getAllAsync("SELECT 1 FROM sync_deleted WHERE table_name = 'side_incomes'")).length, 1);
+      assert.ok(fs.existsSync(`${root}/cizi/dochazka-zaloha-pred-prilezitostnymi-prijmy.db`));
     }]
   );
 

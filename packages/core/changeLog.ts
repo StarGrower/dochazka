@@ -97,10 +97,13 @@ export async function listChanges(options: { day?: string; limit: number; offset
 
 // Úpravy udělané na tomhle zařízení od daného okamžiku (o ty se přijde při
 // vrácení načtení).
+// Příležitostné příjmy v záznamu nejsou, počítají se podle času úpravy.
 export async function countOwnChanges(since: string): Promise<number> {
   const row = await (await getDb()).getFirstAsync<{ c: number }>(
-    "SELECT COUNT(*) as c FROM change_log WHERE at > ? AND device = COALESCE((SELECT value FROM sync_state WHERE key = 'device_kind'), 'telefon')",
-    [since]
+    `SELECT (SELECT COUNT(*) FROM change_log WHERE at > ? AND device = COALESCE((SELECT value FROM sync_state WHERE key = 'device_kind'), 'telefon'))
+       + (SELECT COUNT(*) FROM side_incomes WHERE updated_at > ?)
+       + (SELECT COUNT(*) FROM sync_deleted WHERE table_name = 'side_incomes' AND deleted_at > ?) as c`,
+    [since, since, since]
   );
   return row?.c ?? 0;
 }

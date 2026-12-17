@@ -12,6 +12,7 @@
       "bundleIdentifier": "cz.kalensky.dochazka",
       "infoPlist": {
         "LSSupportsOpeningDocumentsInPlace": false,
+        "NSFaceIDUsageDescription": "Docházka přes Face ID odemyká sekci Příležitostné příjmy.",
         "CFBundleDocumentTypes": [
           {
             "CFBundleTypeName": "Docházka - přenos",

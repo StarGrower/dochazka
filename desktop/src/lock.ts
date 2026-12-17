@@ -17,12 +17,13 @@ export interface LockConfig {
 export const MIN_LOCK_PASSWORD = 6;
 export const IDLE_CHOICES = [5, 15, 30, 60, 0];
 const KEY = 'zamek';
+export const sideIncomeLockKey = (personId: string) => `zamek-prijmy|${personId}`; // každý má vlastní
 
-export async function loadLock(): Promise<LockConfig | null> {
-  const saved = await getPreference(KEY);
+export async function loadLock(key = KEY): Promise<LockConfig | null> {
+  const saved = await getPreference(key);
   return saved ? (JSON.parse(saved) as LockConfig) : null;
 }
-export const saveLock = (config: LockConfig | null) => setPreference(KEY, config ? JSON.stringify(config) : '');
+export const saveLock = (config: LockConfig | null, key = KEY) => setPreference(key, config ? JSON.stringify(config) : '');
 
 async function fingerprint(secret: string, salt: string, iterations: number): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveBits']);

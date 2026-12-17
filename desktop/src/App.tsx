@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import '../../packages/core/machines'; // napojí náklady na naftu do zakázek
 import { countOwnChanges } from '../../packages/core/changeLog';
+import { getSettings } from '../../packages/core/db';
 import { monthLabel, todayIso } from '../../packages/core/format';
 import { lastImport, type ImportLog } from '../../packages/core/transferImport';
 import { undoLastImport } from './importFlow';
@@ -20,10 +21,11 @@ import Overview from './screens/Overview';
 import Reports from './screens/Reports';
 import Send from './screens/Send';
 import Settings from './screens/Settings';
+import SideIncomes from './screens/SideIncomes';
 import { AskHost } from './dialog';
 import { Icon, isLocked, Logo, message, whenText } from './ui';
 
-type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'import' | 'send' | 'settings';
+type Screen = 'overview' | 'day' | 'changes' | 'orders' | 'invoices' | 'reports' | 'income' | 'import' | 'send' | 'settings';
 interface Waiting {
   id: number; // tentýž soubor může přijít dvakrát
   path: string;
@@ -61,6 +63,7 @@ export default function App() {
   const [closed, setClosed] = useState<'start' | 'idle' | null>(null); // zamčeno
   const [closedNote, setClosedNote] = useState<string | null>(null);
   const [renew, setRenew] = useState(false); // odemčeno záchranným kódem
+  const [sideIncome, setSideIncome] = useState(false); // příležitostné příjmy zapnuté
 
   const onError = useCallback((e: unknown) => setError(message(e)), []);
 
@@ -69,6 +72,7 @@ export default function App() {
     const id = activeProfile();
     setCurrent(id);
     setLast(id ? await lastImport() : null);
+    setSideIncome(id ? (await getSettings()).sideIncomeEnabled : false);
     setVersion((v) => v + 1);
   }, []);
 
@@ -179,6 +183,7 @@ export default function App() {
           <button className={screen === 'orders' ? 'on' : ''} disabled={locked || !profile} onClick={() => { go('orders'); setOrderView({ kind: 'list' }); }}><Icon name="zakazky" />Zakázky</button>
           <button className={screen === 'invoices' ? 'on' : ''} disabled={locked || !profile} onClick={() => leave(() => { setNotice(null); setScreen('invoices'); setInvoiceView({ kind: 'list' }); })}><Icon name="faktury" />Faktury</button>
           <button className={screen === 'reports' ? 'on' : ''} disabled={locked || !profile} onClick={() => { setReportOrder(null); go('reports'); }}><Icon name="vykazy" />Výkazy</button>
+          {sideIncome && <button className={screen === 'income' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('income')}><Icon name="prijmy" />Příležitostné příjmy</button>}
           {LATER.map((k) => <button key={k} disabled title="Přibude v další etapě"><Icon name={k} />{LATER_LABEL[k]}</button>)}
           <button className={screen === 'changes' ? 'on' : ''} disabled={locked || !profile} onClick={() => go('changes')}><Icon name="zmeny" />Záznam změn</button>
           <button className={screen === 'settings' ? 'on' : ''} disabled={locked || !ready} onClick={() => go('settings')}><Icon name="nastaveni" />Nastavení</button>
@@ -208,14 +213,14 @@ export default function App() {
               // Ukázat měsíc, ze kterého data jsou (nejnovější zápis).
               const newest = (p.records.day_work_records ?? []).map((r) => String(r.data.date)).filter((d) => d <= todayIso()).sort().pop();
               if (newest) setDate(newest);
-              const text = `${p.manifest.person.name}: načteno. Nové: ${c.add}, změněné: ${c.take}, smazané: ${c.delete}${c.conflict ? `, vybrané rozdíly: ${c.conflict}` : ''}.${newest ? ` Zobrazen je ${monthLabel(Number(newest.slice(0, 4)), Number(newest.slice(5, 7))).toLowerCase()}.` : ''}`;
+              const text = `${p.manifest.person.name}: načteno. Nové: ${c.add}, změněné: ${c.take}, smazané: ${c.delete}${c.conflict ? `, vybrané rozdíly: ${c.conflict}` : ''}.${newest ? ` Zobrazen je ${monthLabel(Number(newest.slice(0, 4)), Number(newest.slice(5, 7))).toLowerCase()}.` : ''}${p.manifest.sideIncomes && !sideIncome ? ' Přišly i příležitostné příjmy, zobrazíš je v Nastavení.' : ''}`;
               setNotice((n) => (n ? `${n}\n${text}` : text));
               setPreference('osoba', p.manifest.person.uuid).then(refresh).catch(onError);
               nextFile();
             }}
           />
         ) : !ready ? null : screen === 'settings' ? (
-          <Settings lock={lock} renew={renew} onLock={setLock} onRenewed={() => setRenew(false)} onLockNow={lockNow} />
+          <Settings lock={lock} renew={renew} hasProfile={profile !== null} onSideIncome={setSideIncome} onLock={setLock} onRenewed={() => setRenew(false)} onLockNow={lockNow} />
         ) : !profile ? (
           <div className="empty">
             <h1 className="cd">Zatím tu nic není</h1>
@@ -230,6 +235,8 @@ export default function App() {
           <Invoices view={invoiceView} onView={(v) => leave(() => setInvoiceView(v))} onUnsaved={onUnsaved} onSend={() => go('send')} onError={onError} />
         ) : screen === 'reports' ? (
           <Reports key={reportOrder ?? 0} orderId={reportOrder} onError={onError} />
+        ) : screen === 'income' && sideIncome ? (
+          <SideIncomes key={profile.id} profile={profile} onError={onError} />
         ) : screen === 'send' ? (
           <Send profile={profile} onDone={() => go('overview')} />
         ) : screen === 'changes' ? (
